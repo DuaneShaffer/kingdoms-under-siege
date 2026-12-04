@@ -6,7 +6,7 @@
 - Level structure: discrete handcrafted maps and wave sets.
 - Enemy routing: fixed waypoint routes; towers never alter routes.
 - Building: player may build at any time, including during active waves, anywhere on valid buildable ground.
-- Economy: gold from kills and wave-clear rewards.
+- Economy: gold from kills and wave-clear rewards, reset every battle. Between battles, each win pays Crowns (more for keeping lives and calling waves early) that buy extra rewards at a market alongside one free reward.
 - Failure: finite castle lives; enemy leaks consume lives.
 - Upgrades: mutually exclusive specialization branches per tower, with room for additional tiers.
 

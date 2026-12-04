@@ -109,7 +109,26 @@
         <div id="ending-card" class="ending__card panel" role="dialog" aria-modal="true" aria-labelledby="ending-title" aria-describedby="ending-detail">
           <h2 id="ending-title"></h2>
           <p id="ending-detail" class="ending__detail"></p>
-          <div id="ending-rewards" class="rewards"></div>
+          <div id="ending-earnings" class="earnings" hidden></div>
+          <section id="ending-free" class="stall" aria-labelledby="free-heading" hidden>
+            <div class="stall__head">
+              <h3 id="free-heading">Free pick</h3>
+              <p id="free-note" class="stall__note"></p>
+            </div>
+            <div id="ending-rewards" class="rewards"></div>
+          </section>
+          <section id="ending-market" class="stall" aria-labelledby="market-heading" hidden>
+            <div class="stall__head">
+              <h3 id="market-heading">Market</h3>
+              <p class="purse"><svg class="icon purse__icon" aria-hidden="true"><use href="#i-crown"/></svg><strong id="purse-count">0</strong> <span id="purse-unit">Crowns</span></p>
+            </div>
+            <div id="ending-shop" class="rewards shop"></div>
+            <p id="market-receipt" class="stall__receipt" hidden></p>
+            <div class="stall__foot">
+              <p class="stall__hint">Buy as many as you can afford; unspent Crowns carry over. Restocking replaces every ware and costs 1 more each time.</p>
+              <button id="restock" class="restock" type="button"></button>
+            </div>
+          </section>
           <div id="ending-track"></div>
           <details id="ending-report" class="report">
             <summary>Battle report</summary>
@@ -119,6 +138,11 @@
             <button id="ending-new-run" class="button button--primary" type="button">Start a new run</button>
             <button id="ending-to-title" class="button button--quiet" type="button">Title screen</button>
           </div>
+          <div id="ending-march" class="march" hidden>
+            <p id="march-note" class="march__note"></p>
+            <button id="march" class="button button--primary" type="button" aria-describedby="march-note"><span id="march-label">March on</span><kbd>Enter</kbd></button>
+          </div>
+          <p id="ending-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
         </div>
       </div>
 
@@ -173,7 +197,7 @@
             </svg>
             <span class="levels__name">Kingdoms <span>Under Siege</span></span>
           </h1>
-          <p class="levels__lede">Hold the road through five battles. Lives you lose stay lost for the rest of the run. After each win, choose a new tower, an ability or a boon.</p>
+          <p class="levels__lede">Hold the road through five battles. Lives you lose stay lost for the rest of the run. After each win, take a reward for free and spend the Crowns you earned at the market.</p>
           <div id="run-summary" class="run-summary"></div>
           <div class="title__actions">
             <button id="continue-run" class="button button--primary" type="button">Continue run</button>

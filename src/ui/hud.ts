@@ -3,8 +3,8 @@ import { BOONS } from '../data/boons';
 import { ENEMIES, ENEMY_NOTES } from '../data/enemies';
 import { LEVELS } from '../data/levels';
 import { TOWERS } from '../data/towers';
-import type { AbilityKind, BoonScope, EnemyKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier } from '../data/types';
-import { describeReward, type Reward, RUN_LENGTH, type RunState } from '../run';
+import type { AbilityKind, BoonScope, BoonSpec, EnemyKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier } from '../data/types';
+import { canBuy, canReroll, describeReward, type Earnings, earningsFor, type Reward, RUN_LENGTH, rerollCost, type RunState, type ShopItem } from '../run';
 import type { RunRecords } from '../runStore';
 import type { Buff, Tower } from '../sim/entities';
 import type { Game, Phase } from '../sim/game';
@@ -25,7 +25,10 @@ export interface HudActions {
   toggleShake(): void;
   newRun(): void;
   continueRun(): void;
-  chooseReward(index: number): void;
+  takeFree(index: number): void;
+  buy(index: number): void;
+  reroll(): void;
+  marchOn(): void;
   quitToTitle(): void;
   abandonRun(): void;
   openMenu(): void;
@@ -198,6 +201,21 @@ export class Hud {
   private readonly endingRewards = byId('ending-rewards');
   private readonly endingReport = byId<HTMLDetailsElement>('ending-report');
   private readonly endingActions = byId('ending-actions');
+  private readonly endingEarnings = byId('ending-earnings');
+  private readonly endingFree = byId('ending-free');
+  private readonly freeNote = byId('free-note');
+  private readonly endingMarket = byId('ending-market');
+  private readonly endingShop = byId('ending-shop');
+  private readonly purseCount = byId('purse-count');
+  private readonly purseUnit = byId('purse-unit');
+  private readonly receipt = byId('market-receipt');
+  private readonly restock = byId<HTMLButtonElement>('restock');
+  private readonly endingMarch = byId('ending-march');
+  private readonly marchNote = byId('march-note');
+  private readonly marchButton = byId<HTMLButtonElement>('march');
+  private readonly marchLabel = byId('march-label');
+  private readonly endingStatus = byId('ending-status');
+  private shownReward = { lives: 0, freeTaken: false };
   private readonly menu = byId('menu');
   private readonly menuCard = byId('menu-card');
   private readonly menuDetail = byId('menu-detail');
@@ -298,8 +316,14 @@ export class Hud {
     this.inspector.addEventListener('click', (e) => this.onInspectorClick(e));
     this.endingRewards.addEventListener('click', (e) => {
       const card = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-reward]');
-      if (card) actions.chooseReward(Number(card.dataset.reward));
+      if (card) actions.takeFree(Number(card.dataset.reward));
     });
+    this.endingShop.addEventListener('click', (e) => {
+      const ware = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-shop]');
+      if (ware) actions.buy(Number(ware.dataset.shop));
+    });
+    this.restock.addEventListener('click', () => actions.reroll());
+    this.marchButton.addEventListener('click', () => actions.marchOn());
   }
 
   get titleOpen(): boolean {
@@ -318,7 +342,8 @@ export class Hud {
     this.menu.hidden = false;
     this.syncBackdrop();
     const wave = game.wavesStarted ? `wave ${game.wavesStarted} of ${game.totalWaves}` : 'before the first wave';
-    this.menuDetail.textContent = `Battle ${run.battle + 1} of ${run.battles.length}: ${game.level.name}, ${wave}. ${countLives(game.lives)} left.`;
+    const purse = run.crowns ? ` ${countCrowns(run.crowns)} saved for the market.` : '';
+    this.menuDetail.textContent = `Battle ${run.battle + 1} of ${run.battles.length}: ${game.level.name}, ${wave}. ${countLives(game.lives)} left.${purse}`;
     const abandon = byId('menu-abandon');
     abandon.textContent = 'Abandon this run';
     delete abandon.dataset.armed;
@@ -355,7 +380,7 @@ export class Hud {
     const boonItems = summarizeBoons(run.boons)
       .map(
         ({ id, count }) =>
-          `<li title="${BOONS[id].description}">${icon(boonIcon(BOONS[id].scope), 'boon__icon')}<strong>${BOONS[id].name}</strong>${count > 1 ? ` ×${count}` : ''}<span>${BOONS[id].description}</span></li>`,
+          `<li title="${BOONS[id].description}">${icon(boonIcon(BOONS[id]), 'boon__icon')}<strong>${BOONS[id].name}</strong>${count > 1 ? ` ×${count}` : ''}<span>${BOONS[id].description}</span></li>`,
       )
       .join('');
     this.boonList.innerHTML = boonItems;
@@ -539,14 +564,15 @@ export class Hud {
     this.syncBackdrop();
     const place = game.level.name;
     const lost = run.status === 'lost';
+    const reward = run.status === 'reward';
     this.ending.classList.toggle('is-defeat', lost);
     this.ending.classList.toggle('is-victory', run.status === 'won');
-    this.ending.classList.toggle('is-reward', run.status === 'reward');
+    this.ending.classList.toggle('is-reward', reward);
     let title: string;
     let detail: string;
-    if (run.status === 'reward') {
+    if (reward) {
       title = `${place} stands`;
-      detail = `The castle has ${countLives(run.lives)} left. Choose one reward for the road ahead.`;
+      detail = '';
     } else if (run.status === 'won') {
       title = 'The kingdom stands';
       detail = `You held all ${run.battles.length} battles with ${countLives(run.lives)} to spare.`;
@@ -557,16 +583,93 @@ export class Hud {
     this.endingTitle.textContent = title;
     this.endingDetail.textContent = detail;
     this.endingTrack.innerHTML = renderTrack(run);
-    this.endingRewards.hidden = run.status !== 'reward';
-    this.endingRewards.innerHTML = run.offer.map(renderReward).join('');
+    this.endingEarnings.hidden = !reward || !run.earned;
+    this.endingEarnings.innerHTML = reward && run.earned ? renderEarnings(run.earned, run.carried) : '';
+    this.endingFree.hidden = this.endingMarket.hidden = this.endingMarch.hidden = !reward;
+    this.endingStatus.textContent = '';
+    this.endingRewards.classList.add('is-arriving');
+    this.endingShop.classList.add('is-arriving');
+    if (reward) this.renderMarket(run);
+    else this.endingRewards.innerHTML = this.endingShop.innerHTML = '';
     this.endingSummary.innerHTML = renderSummary(game);
-    this.endingReport.open = run.status !== 'reward';
+    this.endingReport.open = !reward;
     this.endingReport.hidden = game.wavesStarted === 0;
-    this.endingActions.hidden = run.status === 'reward';
+    this.endingActions.hidden = reward;
     this.endingCard.scrollTop = 0;
-    const firstReward = this.endingRewards.querySelector<HTMLButtonElement>('button');
-    if (firstReward) focusEntry(firstReward, this.endingCard);
-    else byId('ending-new-run').focus({ preventScroll: true });
+    if (!reward) {
+      byId('ending-new-run').focus({ preventScroll: true });
+      return;
+    }
+    this.endingCard.tabIndex = -1;
+    this.endingCard.focus({ preventScroll: true });
+  }
+
+  updateReward(run: RunState, message: string): void {
+    const focused = document.activeElement as HTMLElement | null;
+    const key = focused?.dataset.shop !== undefined ? `[data-shop="${focused.dataset.shop}"]` : focused?.dataset.reward !== undefined ? `[data-reward="${focused.dataset.reward}"]` : null;
+    const before = Number(this.purseCount.textContent);
+    this.endingRewards.classList.remove('is-arriving');
+    this.endingShop.classList.toggle('is-arriving', message.startsWith('Restocked'));
+    const { lives, freeTaken } = this.shownReward;
+    this.renderMarket(run);
+    if (run.crowns !== before) this.pulsePurse();
+    const livesShown = this.endingDetail.querySelector<HTMLElement>('.ending__lives');
+    if (livesShown && run.lives > lives) this.restartAnimation(livesShown, 'is-gained');
+    const target = key ? this.endingCard.querySelector<HTMLElement>(key) : null;
+    if (target) target.focus({ preventScroll: true });
+    if (!freeTaken && run.freeTaken) this.revealMarket();
+    this.endingStatus.textContent = `${message} ${countCrowns(run.crowns)} left.`;
+  }
+
+  denyPurchase(index: number | null, message: string): void {
+    const price = index === null ? null : this.endingShop.querySelector<HTMLElement>(`[data-shop="${index}"] .ware__price`);
+    if (price) this.restartAnimation(price, 'is-denied');
+    this.endingStatus.textContent = message;
+  }
+
+  private revealMarket(): void {
+    const card = this.endingCard.getBoundingClientRect();
+    const market = this.endingMarket.getBoundingClientRect();
+    const visibleBottom = card.bottom - this.endingMarch.offsetHeight;
+    if (market.bottom <= visibleBottom) return;
+    const top = this.endingCard.scrollTop + market.top - card.top - 8;
+    this.endingCard.scrollTo({ top, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  }
+
+  denyRestock(message: string): void {
+    this.restartAnimation(this.restock, 'is-denied');
+    this.endingStatus.textContent = message;
+  }
+
+  private renderMarket(run: RunState): void {
+    const taken = run.freeChoice;
+    this.endingRewards.classList.toggle('is-taken', run.freeTaken);
+    this.endingRewards.innerHTML = run.offer.map((reward, i) => renderReward(reward, i, run.freeTaken, i === taken)).join('');
+    this.shownReward = { lives: run.lives, freeTaken: run.freeTaken };
+    this.endingDetail.innerHTML = rewardDetail(run);
+    this.freeNote.textContent = run.freeTaken ? '' : 'Choose one';
+    this.receipt.hidden = run.bought.length === 0;
+    this.receipt.textContent = `Bought here: ${run.bought.map((r) => describeReward(r).name).join(', ')}`;
+    this.endingShop.innerHTML = run.shop.map((item, i) => renderWare(item, i, run)).join('');
+    this.purseCount.textContent = String(run.crowns);
+    this.purseUnit.textContent = run.crowns === 1 ? 'Crown' : 'Crowns';
+    const cost = rerollCost(run);
+    const affordable = canReroll(run);
+    this.restock.innerHTML = `Restock market <span class="restock__cost">${icon('crown', 'restock__icon')}${cost}<span class="visually-hidden"> ${cost === 1 ? 'Crown' : 'Crowns'}</span></span>`;
+    this.restock.setAttribute('aria-disabled', String(!affordable));
+    this.restock.title = affordable ? 'Replace every ware in the market' : `You need ${cost - run.crowns} more`;
+    const next = LEVELS.find((l) => l.id === run.battles[run.battle + 1])?.name ?? 'the next battle';
+    this.marchLabel.textContent = `March to ${next}`;
+    this.marchButton.disabled = !run.freeTaken;
+    this.marchNote.textContent = run.freeTaken ? (run.crowns ? `Your ${countCrowns(run.crowns)} ${run.crowns === 1 ? 'travels' : 'travel'} with you.` : 'Ready when you are.') : 'Take your free reward first.';
+  }
+
+  private pulsePurse(): void {
+    if (reducedMotion.matches) {
+      this.purseCount.animate([{ color: '#fbe7b0' }, { color: '#e2b33c' }], { duration: 300, easing: 'ease-out' });
+      return;
+    }
+    this.purseCount.animate([{ transform: 'scale(1.18)' }, { transform: 'none' }], { duration: 260, easing: 'ease-out' });
   }
 
   hideEnding(): void {
@@ -935,6 +1038,10 @@ function showSetting(button: HTMLElement, on: boolean): void {
   button.querySelector('.setting__state')!.textContent = on ? 'On' : 'Off';
 }
 
+function countCrowns(n: number): string {
+  return `${n} ${n === 1 ? 'Crown' : 'Crowns'}`;
+}
+
 function countLives(n: number): string {
   return `${n} ${n === 1 ? 'life' : 'lives'}`;
 }
@@ -948,30 +1055,75 @@ function renderActionInfo(iconName: IconName, name: string, description: string,
   return `${icon(iconName, 'action-bar__icon')}<span class="action-bar__name">${name}${price}</span><span class="action-bar__desc">${description}</span>`;
 }
 
-function renderReward(reward: Reward, i: number): string {
+function renderReward(reward: Reward, i: number, closed: boolean, taken: boolean): string {
   const info = describeReward(reward);
-  const kind = reward.type === 'boon' ? `Boon for ${boonTarget(BOONS[reward.id].scope)}` : info.label;
-  return `<button type="button" class="reward reward--${reward.type}" data-reward="${i}">
+  const state = taken ? ' is-chosen' : closed ? ' is-passed' : '';
+  const marker = taken ? '<span class="reward__mark">Taken</span>' : closed ? '' : `<kbd>${i + 1}</kbd>`;
+  return `<button type="button" class="reward reward--${reward.type}${state}" data-reward="${i}"${closed ? ' aria-disabled="true"' : ''}>
     ${icon(rewardIcon(reward), 'reward__glyph')}
     <span class="reward__name">${info.name}</span>
-    <span class="reward__kind">${kind}</span>
+    <span class="reward__kind">${rewardKind(reward)}</span>
     <span class="reward__desc">${emphasize(info.description)}</span>
-    <kbd>${i + 1}</kbd>
+    ${marker}
   </button>`;
 }
 
+function renderWare(item: ShopItem, i: number, run: RunState): string {
+  const info = describeReward(item.reward);
+  const affordable = canBuy(run, i);
+  const short = item.price - run.crowns;
+  const state = item.sold ? 'is-sold' : affordable ? '' : 'is-short';
+  const note = item.sold ? 'Bought' : affordable ? 'Buy' : `Need ${short} more`;
+  return `<button type="button" class="reward ware reward--${item.reward.type} ${state}" data-shop="${i}"${affordable ? '' : ' aria-disabled="true"'}>
+    ${icon(rewardIcon(item.reward), 'reward__glyph')}
+    <span class="reward__name">${info.name}</span>
+    <span class="reward__kind">${rewardKind(item.reward)}</span>
+    <span class="reward__desc">${emphasize(info.description)}</span>
+    <span class="ware__deal"><span class="ware__price">${icon('crown', 'ware__icon')}${item.price}<span class="visually-hidden"> ${item.price === 1 ? 'Crown' : 'Crowns'},</span></span><span class="ware__note">${note}</span></span>
+  </button>`;
+}
+
+function rewardKind(reward: Reward): string {
+  return reward.type === 'boon' ? `Boon for ${boonTarget(BOONS[reward.id].scope)}` : describeReward(reward).label;
+}
+
+
+function renderEarnings(earned: Earnings, carried: number): string {
+  const perfect = earningsFor(1, 1, 0).livesKept;
+  const parts = [`+${earned.win}&nbsp;victory`];
+  if (earned.livesKept >= perfect) parts.push(`+${earned.livesKept}&nbsp;no lives lost`);
+  else if (earned.livesKept) parts.push(`+${earned.livesKept}&nbsp;only ${earned.leaks ? countLives(earned.leaks) : 'a few lives'} lost`);
+  if (earned.early) parts.push(`+${earned.early}&nbsp;for calling waves early`);
+  if (carried) parts.push(`+${carried}&nbsp;saved from before`);
+  const tips: string[] = [];
+  if (earned.livesKept < perfect) tips.push(`a flawless defense pays&nbsp;+${perfect}`);
+  const callsPerCrown = [...Array(12).keys()].find((n) => earningsFor(1, 1, n).early > 0);
+  if (!earned.early && callsPerCrown) tips.push(`every ${callsPerCrown} waves you call early adds&nbsp;+1`);
+  const tip = tips.length ? `<span class="earnings__tip">Next time: ${tips.join('; ')}.</span>` : '';
+  const headline = carried ? `${countCrowns(earned.total + carried)} to spend` : `${countCrowns(earned.total)} earned`;
+  return `<p>${icon('crown', 'earnings__icon')}<span><strong>${headline}</strong> <span class="earnings__parts">${parts.map((p) => `<span>${p}</span>`).join('<span aria-hidden="true"> · </span>')}</span></span></p>${tip}`;
+}
+
+function rewardDetail(run: RunState): string {
+  const lives = `The castle has <span class="ending__lives">${countLives(run.lives)}</span> left.`;
+  if (!run.freeTaken) return `${lives} Take one reward for free, then spend your Crowns at the market.`;
+  if (run.crowns) return `${lives} Spend your Crowns, or march on and keep them.`;
+  return `${lives} Nothing left to spend. March on when ready.`;
+}
+
 function rewardIcon(reward: Reward): IconName {
-  if (reward.type === 'boon') return boonIcon(BOONS[reward.id].scope);
+  if (reward.type === 'boon') return boonIcon(BOONS[reward.id]);
   return reward.kind;
 }
 
-function boonIcon(scope: BoonScope): IconName {
+function boonIcon(boon: BoonSpec): IconName {
+  const scope = boon.scope;
   if ('category' in scope) return CATEGORY_ICON[scope.category];
   if ('tower' in scope) return scope.tower;
   if ('allTowers' in scope) return 'hammer';
   if ('ability' in scope) return scope.ability;
   if ('anyAbility' in scope) return 'hourglass';
-  return 'crown';
+  return boon.kingdom?.lives ? 'shield' : 'coin';
 }
 
 function boonTarget(scope: BoonScope): string {
@@ -996,8 +1148,15 @@ function describeRecords(records: RunRecords): string {
 
 function describeSavedRun(run: RunState): string {
   const battle = `battle ${run.battle + 1} of ${run.battles.length}`;
-  if (run.status === 'reward') return `You held ${battle} with ${countLives(run.lives)} left. Continue to choose your reward.`;
-  return `Your run is at ${battle} with ${countLives(run.lives)}. Continuing restarts that battle from its first wave.`;
+  const purse = run.crowns ? ` and ${countCrowns(run.crowns)}` : '';
+  if (run.status === 'reward') return `You held ${battle} with ${countLives(run.lives)} left${purse}. ${savedRewardNext(run)}`;
+  return `Your run is at ${battle} with ${countLives(run.lives)}${purse}. Continuing restarts that battle from its first wave.`;
+}
+
+function savedRewardNext(run: RunState): string {
+  if (!run.freeTaken) return 'Continue to choose your reward and visit the market.';
+  if (run.crowns) return `Continue to spend your ${countCrowns(run.crowns)} and march on.`;
+  return 'Continue to march on.';
 }
 
 function freshEnemies(game: Game, index: number): EnemyKind[] {
@@ -1164,7 +1323,7 @@ function renderSummary(game: Game): string {
     const name = r.branch === null ? spec.name : `${spec.branches[r.branch].name} ${roman(r.tier)}`;
     const share = totalDamage ? Math.round((r.damage / totalDamage) * 100) : 0;
     const mvp = i === 0 && r.damage > 0;
-    return `<tr${mvp ? ' class="is-mvp"' : ''}><td>${mvp ? icon('crown', 'mvp__icon') : ''}${name}${r.sold ? ' <span class="muted">(sold)</span>' : ''}</td><td>${r.damage.toLocaleString()}</td><td>${r.kills}</td><td><span class="share" style="--share:${share}%;--i:${i}"></span></td></tr>`;
+    return `<tr${mvp ? ' class="is-mvp"' : ''}><td>${mvp ? icon('swords', 'mvp__icon') : ''}${name}${r.sold ? ' <span class="muted">(sold)</span>' : ''}</td><td>${r.damage.toLocaleString()}</td><td>${r.kills}</td><td><span class="share" style="--share:${share}%;--i:${i}"></span></td></tr>`;
   });
   if (game.stats.abilityDamage) {
     const share = Math.round((game.stats.abilityDamage / totalDamage) * 100);

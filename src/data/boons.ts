@@ -17,7 +17,7 @@ const LIST: BoonSpec[] = [
   { id: 'war-chest', name: 'War Chest', description: 'Start every battle with 75 more gold.', scope: { kingdom: true }, kingdom: { startingGold: 75 } },
   { id: 'bounty', name: 'Bounty Hunters', description: 'Every kill pays 1 more gold.', scope: { kingdom: true }, kingdom: { bounty: 1 } },
   { id: 'tax', name: 'Tax Collectors', description: 'Every wave you beat pays 15 more gold.', scope: { kingdom: true }, kingdom: { waveBonus: 15 } },
-  { id: 'walls', name: 'Mended Walls', description: 'The castle regains 5 lives.', scope: { kingdom: true }, kingdom: { lives: 5 }, repeatable: true },
+  { id: 'walls', name: 'Mended Walls', description: 'The castle gains 5 lives, even past 20.', scope: { kingdom: true }, kingdom: { lives: 5 }, repeatable: true },
   { id: 'couriers', name: 'Swift Couriers', description: 'Abilities recharge 30% faster.', scope: { anyAbility: true }, kingdom: { abilityRecharge: 0.3 } },
   { id: 'heavy-volley', name: 'Heavy Volleys', description: 'Volley hits 60% harder over a 20% wider area.', scope: { ability: 'volley' }, kingdom: { volleyDamage: 0.6, volleyRadius: 0.2 } },
   { id: 'deep-winter', name: 'Deep Winter', description: "Winter's Breath lasts twice as long.", scope: { ability: 'freeze' }, kingdom: { freezeDuration: 1 } },

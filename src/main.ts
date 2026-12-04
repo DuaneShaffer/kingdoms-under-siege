@@ -12,7 +12,7 @@ import { ABILITY_ORDER } from './data/abilities';
 import { LEVELS } from './data/levels';
 import { TOWER_ORDER, TOWERS } from './data/towers';
 import type { AbilityKind, EnemyKind, TargetMode, TowerKind } from './data/types';
-import { chooseReward, finishBattle, isRunOver, levelFor, loadoutFor, newRun, RUN_LIVES, type RunState } from './run';
+import { buy, canBuy, canReroll, describeReward, finishBattle, isRunOver, levelFor, loadoutFor, marchOn, newRun, reroll, rerollCost, RUN_LIVES, type RunState, takeFree } from './run';
 import { RunStore } from './runStore';
 import type { GameEvent } from './sim/entities';
 import { Game, PLACEMENT_MESSAGES } from './sim/game';
@@ -36,6 +36,7 @@ const ENEMY_DEBRIS: Record<EnemyKind, number> = {
 };
 const SPEEDS = [1, 2, 3];
 const REWARD_KEY_DELAY_MS = 600;
+const RESTOCK_SETTLE_MS = 450;
 const REVEAL_MARGIN_PX = 24;
 const ARMOR_SPARK_THRESHOLD = 3;
 const MAX_LEAK_TRAUMA = 0.5;
@@ -82,6 +83,7 @@ let smokeTimer = 0;
 let pausedForMenu = false;
 let pendingEnding: { won: boolean; timer: number } | null = null;
 let rewardKeysArmedAt = 0;
+let restockSettlesAt = 0;
 let castleTime = 0;
 let castleFall = 0;
 let pointer: { x: number; y: number } | null = null;
@@ -110,7 +112,10 @@ const hud = new Hud({
   toggleShake: () => toggleShake(),
   newRun: () => beginRun(),
   continueRun: () => continueRun(),
-  chooseReward: (index) => pickReward(index),
+  takeFree: (index) => takeFreeReward(index),
+  buy: (index) => buyItem(index),
+  reroll: () => restock(),
+  marchOn: () => march(),
   quitToTitle: () => showTitle(),
   abandonRun: () => abandonRun(),
   openMenu: () => openMenu(),
@@ -163,12 +168,75 @@ function continueRun(): void {
   }
 }
 
-function pickReward(index: number): void {
-  if (!run || run.status !== 'reward' || !run.offer[index] || performance.now() < rewardKeysArmedAt) return;
-  run = chooseReward(run, run.offer[index]);
+function rewardScreenReady(): boolean {
+  return !!run && run.status === 'reward' && performance.now() >= rewardKeysArmedAt;
+}
+
+function takeFreeReward(index: number): void {
+  if (!rewardScreenReady() || !run) return;
+  if (run.freeTaken) {
+    audio.play('deny');
+    hud.denyPurchase(null, 'You already took your free reward.');
+    return;
+  }
+  const next = takeFree(run, index);
+  if (next === run) return;
+  run = next;
   store.save(run);
   audio.play('upgrade');
+  hud.updateReward(run, `Took ${describeReward(run.offer[index]).name}.`);
+}
+
+function buyItem(index: number): void {
+  if (!rewardScreenReady() || !run) return;
+  const item = run.shop[index];
+  if (!item) return;
+  const name = describeReward(item.reward).name;
+  if (item.sold) {
+    audio.play('deny');
+    hud.denyPurchase(null, `${name} is already yours.`);
+    return;
+  }
+  if (!canBuy(run, index)) {
+    audio.play('deny');
+    hud.denyPurchase(index, `${name} costs ${countCrowns(item.price)}. You have ${run.crowns}.`);
+    return;
+  }
+  run = buy(run, index);
+  store.save(run);
+  audio.play('coin');
+  hud.updateReward(run, `Bought ${name} for ${countCrowns(item.price)}.`);
+}
+
+function restock(): void {
+  if (!rewardScreenReady() || !run || performance.now() < restockSettlesAt) return;
+  const cost = rerollCost(run);
+  if (!canReroll(run)) {
+    audio.play('deny');
+    hud.denyRestock(`Restocking costs ${countCrowns(cost)}. You have ${run.crowns}.`);
+    return;
+  }
+  run = reroll(run);
+  restockSettlesAt = performance.now() + RESTOCK_SETTLE_MS;
+  store.save(run);
+  audio.play('coin');
+  hud.updateReward(run, `Restocked the market for ${countCrowns(cost)}.`);
+}
+
+function march(): void {
+  if (!rewardScreenReady() || !run) return;
+  const next = marchOn(run);
+  if (next === run) {
+    audio.play('deny');
+    return;
+  }
+  run = next;
+  store.save(run);
   loadBattle(run);
+}
+
+function countCrowns(n: number): string {
+  return `${n} ${n === 1 ? 'Crown' : 'Crowns'}`;
 }
 
 function abandonRun(): void {
@@ -223,7 +291,7 @@ function endBattle(won: boolean): void {
   state.buildKind = state.abilityKind = null;
   state.selectedTowerId = null;
   if (!run) return;
-  run = finishBattle(run, won, game.lives);
+  run = finishBattle(run, won, game.lives, game.stats.earlyCalls);
   if (isRunOver(run)) store.end(run);
   else store.save(run);
   pendingEnding = { won, timer: won ? 1.8 : 2.2 };
@@ -496,7 +564,10 @@ window.addEventListener('keydown', (e) => {
   }
   if (hud.endingOpen && run?.status === 'reward') {
     const choice = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
-    if (choice >= 0) pickReward(choice);
+    const onControl = isControl(document.activeElement);
+    if (choice >= 0) takeFreeReward(choice);
+    else if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !onControl) march();
+    else if (e.code === 'Space' && !onControl) e.preventDefault();
     return;
   }
   if (hud.titleOpen || hud.menuOpen || hud.endingOpen || game.over) return;
@@ -516,6 +587,10 @@ window.addEventListener('keydown', (e) => {
     state.speed = SPEEDS[(SPEEDS.indexOf(state.speed) + 1) % SPEEDS.length];
   }
 });
+
+function isControl(el: Element | null): boolean {
+  return !!el?.closest('button, summary, a, input, select, textarea') && !el.matches('[data-reward][aria-disabled="true"]');
+}
 
 function onEscape(): void {
   if (hud.titleOpen || hud.endingOpen) return;

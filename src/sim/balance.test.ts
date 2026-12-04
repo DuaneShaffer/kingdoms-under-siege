@@ -4,7 +4,7 @@ import { LEVEL_2 } from '../data/level2';
 import { LEVEL_3 } from '../data/level3';
 import { TOWERS } from '../data/towers';
 import type { LevelSpec, TowerKind } from '../data/types';
-import { chooseReward, finishBattle, levelFor, loadoutFor, newRun, type Reward, type RunState } from '../run';
+import { buy, canBuy, finishBattle, levelFor, loadoutFor, marchOn, newRun, type Reward, type RunState, takeFree } from '../run';
 import { Game } from './game';
 
 type Action = { build: TowerKind } | { upgrade: TowerKind; branch: number };
@@ -161,33 +161,54 @@ describe.each([LEVEL_2, LEVEL_3])('$name balance', (level) => {
   });
 });
 
-const preferUnlocks = (offer: Reward[]) => offer.find((r) => r.type === 'tower') ?? offer.find((r) => r.type === 'boon') ?? offer[0];
-const preferBoons = (offer: Reward[]) => offer.find((r) => r.type === 'boon') ?? offer[0];
+type Preference = (reward: Reward) => number;
 
-function playRun(seed: number, pickReward: (offer: Reward[]) => Reward) {
+const unlocksFirst: Preference = (r) => (r.type === 'tower' ? 0 : r.type === 'boon' ? 1 : 2);
+const boonsFirst: Preference = (r) => (r.type === 'boon' ? 0 : 1);
+
+function shopWithPreference(run: RunState, rank: Preference) {
+  for (let bought = 0; ; bought++) {
+    const choices = run.shop.map((item, index) => ({ item, index })).filter(({ index }) => canBuy(run, index));
+    const wanted = choices.filter(({ item }) => item.reward.type !== 'ability').sort((a, b) => rank(a.item.reward) - rank(b.item.reward));
+    if (!wanted.length) return { run, bought };
+    run = buy(run, wanted[0].index);
+  }
+}
+
+function playRun(seed: number, rank: Preference) {
   let run: RunState = newRun(seed);
   const livesAfterBattle: number[] = [];
+  const crownsEarned: number[] = [];
+  let purchases = 0;
   while (run.status === 'battle') {
     const game = new Game(levelFor(run), loadoutFor(run));
     autoplay(game, run.towers.includes('banner') ? competentWithSupport : competent);
-    run = finishBattle(run, game.phase === 'won', game.lives);
+    run = finishBattle(run, game.phase === 'won', game.lives, game.stats.earlyCalls);
     livesAfterBattle.push(run.lives);
-    if (run.status === 'reward') run = chooseReward(run, pickReward(run.offer));
+    if (run.earned) crownsEarned.push(run.earned.total);
+    if (run.status !== 'reward') break;
+    const free = run.offer.map((reward, index) => ({ reward, index })).sort((a, b) => rank(a.reward) - rank(b.reward))[0];
+    const shopped = shopWithPreference(takeFree(run, free.index), rank);
+    purchases += shopped.bought;
+    run = marchOn(shopped.run);
   }
-  return { run, livesAfterBattle };
+  return { run, livesAfterBattle, crownsEarned, purchases };
 }
 
 describe('runs', () => {
   it.each([
-    ['new towers', preferUnlocks],
-    ['boons', preferBoons],
-  ])('are a coin flip for a steady builder who prefers %s and never uses abilities', (_, pick) => {
-    const results = Array.from({ length: 16 }, (_, i) => playRun(2000 + i, pick));
-    for (const { run, livesAfterBattle } of results) {
-      console.log(`run ${run.seed}: ${run.status} ${run.battles.join(' > ')} lives ${livesAfterBattle.join(' ')} towers ${run.towers.join(',')}`);
+    ['new towers', unlocksFirst],
+    ['boons', boonsFirst],
+  ])('are a coin flip for a steady builder who prefers %s, shops greedily and never uses abilities', (_, rank) => {
+    const results = Array.from({ length: 16 }, (_, i) => playRun(2000 + i, rank));
+    for (const { run, livesAfterBattle, crownsEarned } of results) {
+      console.log(`run ${run.seed}: ${run.status} ${run.battles.join(' > ')} lives ${livesAfterBattle.join(' ')} crowns ${crownsEarned.join(' ')} towers ${run.towers.join(',')} boons ${run.boons.join(',')}`);
     }
     const wins = results.filter((r) => r.run.status === 'won').length;
-    console.log(`runs won: ${wins} of ${results.length}`);
+    const earned = results.flatMap((r) => r.crownsEarned);
+    const screens = results.reduce((n, r) => n + r.livesAfterBattle.length - 1, 0);
+    const purchases = results.reduce((n, r) => n + r.purchases, 0);
+    console.log(`runs won: ${wins} of ${results.length}, crowns per win ${(earned.reduce((a, b) => a + b, 0) / earned.length).toFixed(1)}, purchases per reward screen ${(purchases / screens).toFixed(2)}`);
     expect(wins).toBeGreaterThanOrEqual(4);
     expect(wins).toBeLessThanOrEqual(12);
   }, 300_000);

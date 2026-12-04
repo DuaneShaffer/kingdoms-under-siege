@@ -1386,6 +1386,11 @@ button:disabled {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 28px 32px 30px;
+  scroll-padding-bottom: 96px;
+}
+
+.ending__card:focus-visible {
+  outline: none;
 }
 
 .ending__actions {
@@ -1760,21 +1765,27 @@ button:disabled {
   align-items: start;
   column-gap: 16px;
   width: 100%;
-  padding: 16px 8px 18px 6px;
+  padding: 10px 8px 12px 6px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: none;
   text-align: left;
   transition: background-color 120ms;
+}
+
+.is-arriving > .reward {
   animation: reward-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .reward:nth-child(2) {
+  .is-arriving > .reward:nth-child(2) {
     animation-delay: 70ms;
   }
-  .reward:nth-child(3) {
+  .is-arriving > .reward:nth-child(3) {
     animation-delay: 140ms;
+  }
+  .is-arriving > .reward:nth-child(4) {
+    animation-delay: 210ms;
   }
 }
 
@@ -1794,12 +1805,24 @@ button:disabled {
 }
 
 @media (hover: hover) {
-  .reward:hover {
+  .reward:not([aria-disabled='true']):hover {
     background: rgba(255, 255, 255, 0.05);
   }
-  .reward:hover .reward__name {
+  .reward:not([aria-disabled='true']):hover .reward__name {
     color: var(--or);
   }
+  .ware:not([aria-disabled='true']):hover .ware__note {
+    background: var(--or);
+    color: var(--woad-deep);
+  }
+  .restock:not([aria-disabled='true']):hover {
+    border-color: var(--or);
+    color: var(--or);
+  }
+}
+
+.reward[aria-disabled='true'] {
+  cursor: default;
 }
 
 .reward:focus-visible {
@@ -1817,7 +1840,7 @@ button:disabled {
 .reward__name {
   grid-area: name;
   font-family: var(--display);
-  font-size: var(--step-2);
+  font-size: var(--step-1);
   font-weight: 700;
   line-height: 1.15;
   color: var(--argent);
@@ -1832,7 +1855,7 @@ button:disabled {
 
 .reward__desc {
   grid-area: desc;
-  margin-top: 6px;
+  margin-top: 3px;
   color: var(--mist);
 }
 
@@ -1843,6 +1866,321 @@ button:disabled {
 .reward > kbd {
   grid-area: key;
   margin-top: 4px;
+}
+
+.reward.is-passed > * {
+  opacity: 0.42;
+}
+
+.reward.is-chosen .reward__name {
+  color: var(--or);
+}
+
+.reward__mark {
+  grid-area: key;
+  margin-top: 5px;
+  font-size: var(--step--1);
+  font-weight: 700;
+  color: var(--or);
+}
+
+.earnings {
+  margin: -8px 0 16px;
+  color: var(--mist);
+}
+
+:is(.earnings, .stall, .march) {
+  font-variant-numeric: lining-nums;
+}
+
+.earnings p {
+  display: flex;
+  gap: 10px;
+  margin: 0;
+}
+
+.earnings__icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--or);
+}
+
+.earnings strong {
+  font-family: var(--display);
+  font-size: var(--step-1);
+  color: var(--or);
+  margin-right: 4px;
+}
+
+.earnings__parts > span {
+  white-space: nowrap;
+}
+
+.earnings__tip {
+  display: block;
+  margin: 4px 0 0 28px;
+  font-size: var(--step--1);
+}
+
+.stall {
+  margin-bottom: 18px;
+}
+
+.stall__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.stall__head h3 {
+  margin: 0;
+  font-size: var(--step-1);
+  color: var(--or);
+}
+
+.stall__note {
+  margin: 0;
+  color: var(--mist);
+  font-size: var(--step--1);
+}
+
+.stall .rewards {
+  margin-bottom: 0;
+}
+
+.purse {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--mist);
+  font-size: var(--step--1);
+}
+
+.purse__icon {
+  width: 18px;
+  height: 18px;
+  color: var(--or);
+}
+
+.purse strong {
+  display: inline-block;
+  font-family: var(--display);
+  font-size: var(--step-2);
+  line-height: 1;
+  color: var(--or);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.stall__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.stall__hint {
+  margin: 0;
+  color: var(--mist);
+  font-size: var(--step--1);
+}
+
+.stall__receipt {
+  margin: 8px 0 0;
+  color: var(--argent);
+  font-size: var(--step--1);
+}
+
+.ending__lives {
+  display: inline-block;
+  color: var(--argent);
+}
+
+.ending__lives.is-gained {
+  animation: lives-gained 600ms ease-out;
+}
+
+@keyframes lives-gained {
+  0% {
+    color: var(--or);
+    transform: scale(1.12);
+  }
+}
+
+@keyframes lives-gained-still {
+  0% {
+    color: var(--or);
+  }
+}
+
+.restock {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: transparent;
+  transition:
+    border-color 120ms,
+    color 120ms;
+}
+
+.restock[aria-disabled='true'] {
+  color: var(--mist);
+  cursor: not-allowed;
+}
+
+.restock__cost {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 700;
+  color: var(--or);
+  font-variant-numeric: tabular-nums;
+}
+
+.restock[aria-disabled='true'] .restock__cost {
+  color: var(--mist);
+}
+
+.restock__icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ware {
+  padding-block: 10px 12px;
+}
+
+.ware__deal {
+  grid-area: key;
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  min-width: 64px;
+}
+
+.ware__price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--display);
+  font-size: var(--step-2);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--or);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.ware__icon {
+  width: 16px;
+  height: 16px;
+}
+
+.ware__note {
+  padding: 3px 12px;
+  border: 1px solid var(--or-soft);
+  border-radius: 3px;
+  font-size: var(--step--1);
+  font-weight: 700;
+  color: var(--or);
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.ware:is(.is-short, .is-sold) .ware__note {
+  padding-inline: 0;
+  border-color: transparent;
+}
+
+.ware.is-short {
+  cursor: not-allowed;
+}
+
+.ware.is-short .ware__price {
+  color: var(--mist);
+}
+
+.ware.is-short .ware__note {
+  font-weight: 400;
+  color: var(--mist);
+}
+
+.ware.is-sold > :not(.ware__deal),
+.ware.is-sold .ware__price {
+  opacity: 0.42;
+}
+
+.ware.is-sold .ware__note {
+  color: var(--argent);
+}
+
+.is-denied {
+  animation: deny 320ms ease-out;
+}
+
+@keyframes deny-still {
+  0% {
+    color: var(--gules-text);
+  }
+}
+
+@keyframes deny {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: translateX(-4px);
+    color: var(--gules-text);
+  }
+  45% {
+    transform: translateX(3px);
+    color: var(--gules-text);
+  }
+  70% {
+    transform: translateX(-2px);
+  }
+}
+
+.march {
+  position: sticky;
+  bottom: -30px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 4px -28px -26px;
+  padding: 14px 28px 16px;
+  border-top: 1px solid var(--or-soft);
+  background: #1d2a4d;
+}
+
+.march[hidden] {
+  display: none;
+}
+
+.march__note {
+  margin: 0;
+  color: var(--mist);
+  font-size: var(--step--1);
+}
+
+.ending__card .march .button {
+  flex: none;
+  width: auto;
+  gap: 14px;
+  padding-inline: 22px;
 }
 
 .report {
@@ -1977,7 +2315,7 @@ button:disabled {
 
 .ending__detail {
   max-width: 52ch;
-  margin: 8px 0 22px;
+  margin: 6px 0 16px;
   color: var(--mist);
   font-size: var(--step-1);
 }
@@ -2457,6 +2795,20 @@ button:disabled {
   .reward__desc {
     margin-top: 4px;
   }
+  .earnings {
+    margin: -6px 0 16px;
+  }
+  .stall {
+    margin-bottom: 16px;
+  }
+  .ware {
+    padding-block: 10px 12px;
+  }
+  .march {
+    bottom: -18px;
+    margin: 4px -12px -14px;
+    padding: 10px 12px 12px;
+  }
   .ending__actions {
     flex-wrap: wrap;
   }
@@ -2523,6 +2875,24 @@ button:disabled {
   .ending__actions .button {
     flex: none;
   }
+  .stall__foot {
+    align-items: flex-end;
+  }
+  .ending__card {
+    scroll-padding-bottom: 112px;
+  }
+  .march {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .ending__card .march .button {
+    width: 100%;
+    justify-content: center;
+  }
+  .march__note {
+    text-align: center;
+  }
 }
 
 @media (max-height: 540px) and (orientation: landscape) {
@@ -2560,6 +2930,41 @@ button:disabled {
   }
   .reward__desc {
     font-size: var(--step--1);
+  }
+  .shop {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 0;
+  }
+  .shop .reward {
+    border-bottom: 1px solid var(--line);
+  }
+  .shop .reward + .reward {
+    border-left: 0;
+  }
+  .shop .reward:nth-child(even) {
+    border-left: 1px solid var(--line);
+    padding-right: 2px;
+  }
+  .shop .reward:nth-child(odd) {
+    padding-left: 2px;
+  }
+  .ware__deal {
+    grid-auto-flow: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .ware__price {
+    font-size: var(--step-1);
+  }
+  .ending__card {
+    scroll-padding-bottom: 72px;
+  }
+  .march {
+    padding-block: 6px 8px;
+  }
+  .ending__card .march .button {
+    padding-block: 6px;
+    min-height: 44px;
   }
 
   .menu__card {
@@ -2645,10 +3050,6 @@ button:disabled {
   --edge: 12px;
   --inspector-w: 380px;
   --glass: rgba(21, 30, 56, 0.84);
-}
-
-.touch .ending__card:focus-visible {
-  outline: none;
 }
 
 .compact :is(.stat__label, .council > h2, .upgrade__note) {
@@ -3539,7 +3940,7 @@ button:disabled {
   #damage-overlay.is-active,
   #curtain.is-playing,
   .levels__inner > *,
-  .reward,
+  .is-arriving > .reward,
   #ending:not([hidden]),
   .ending:not([hidden]) .ending__card,
   .inspector:not([hidden]),
@@ -3555,6 +3956,12 @@ button:disabled {
     animation-duration: 0.01ms;
     animation-delay: 0ms;
   }
+  .is-denied {
+    animation: deny-still 320ms step-end;
+  }
+  .ending__lives.is-gained {
+    animation: lives-gained-still 600ms ease-out;
+  }
   .stat--lives.is-hit dd {
     animation: lives-hit-still 0.6s ease-out;
   }
@@ -3568,6 +3975,8 @@ button:disabled {
   .button,
   .ability,
   .reward,
+  .restock,
+  .ware__note,
   .toast,
   .help,
   #scene,
@@ -3575,4 +3984,8 @@ button:disabled {
   .report > summary::before {
     transition: none;
   }
+}
+
+.touch .restock {
+  min-height: 44px;
 }

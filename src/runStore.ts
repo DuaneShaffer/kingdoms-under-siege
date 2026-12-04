@@ -1,4 +1,4 @@
-import type { RunState } from './run';
+import { restoreRun, type RunState } from './run';
 
 const RUN_KEY = 'kus.run.v1';
 const RECORDS_KEY = 'kus.records.v1';
@@ -17,8 +17,7 @@ export class RunStore {
   }
 
   load(): RunState | null {
-    const run = read<RunState>(RUN_KEY);
-    return run?.version === 1 && (run.status === 'battle' || run.status === 'reward') ? run : null;
+    return restoreRun(read<unknown>(RUN_KEY));
   }
 
   save(run: RunState): void {
