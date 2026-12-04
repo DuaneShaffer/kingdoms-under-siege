@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Lighting } from '../data/types';
+import { type DeviceLimits, type QualitySettings, resolveTier, TOP_TIER } from './quality';
 
 export interface Stage {
   renderer: THREE.WebGLRenderer;
@@ -7,8 +8,12 @@ export interface Stage {
   camera: THREE.PerspectiveCamera;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
+  gpu: string;
+  readonly settings: QualitySettings;
   setLighting(lighting: Lighting): void;
   followView(distance: number): void;
+  setTier(tier: number): void;
+  render(): void;
 }
 
 interface LightingPreset {
@@ -101,6 +106,20 @@ export const isTouchDevice = (): boolean => window.matchMedia('(pointer: coarse)
 const maxPixelRatio = (): number =>
   isTouchDevice() || Math.min(window.screen.width, window.screen.height) < SMALL_SCREEN ? MOBILE_MAX_PIXEL_RATIO : DESKTOP_MAX_PIXEL_RATIO;
 
+export const deviceLimits = (): DeviceLimits => ({
+  devicePixelRatio: window.devicePixelRatio,
+  maxPixelRatio: maxPixelRatio(),
+  maxShadowMapSize: isTouchDevice() ? 1024 : 2048,
+  touch: isTouchDevice(),
+});
+
+function gpuName(gl: WebGLRenderingContext | WebGL2RenderingContext): string {
+  const masked = String(gl.getParameter(gl.RENDERER) ?? '');
+  if (!masked.startsWith('WebKit')) return masked;
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  return info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) ?? masked) : masked;
+}
+
 function fovForAspect(aspect: number): number {
   if (aspect >= 1) return CAMERA_FOV;
   const keepWidth = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) / aspect);
@@ -115,6 +134,8 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.debug.checkShaderErrors = import.meta.env.DEV;
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault());
   host.appendChild(renderer.domElement);
@@ -130,8 +151,11 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
   scene.add(hemi);
   const sun = new THREE.DirectionalLight();
   sun.castShadow = true;
-  const shadowMapSize = isTouchDevice() ? 1024 : 2048;
-  sun.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+  let tier = TOP_TIER;
+  let settings = resolveTier(tier, deviceLimits());
+  sun.shadow.mapSize.setScalar(settings.shadowMapSize);
+  let shadowDirty = true;
+  let frameIndex = 0;
   const shadowCamera = sun.shadow.camera;
   Object.assign(shadowCamera, {
     left: -maxShadowHalfExtent,
@@ -169,6 +193,7 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
     hemi.groundColor.setHex(preset.hemiGround);
     hemi.intensity = preset.hemiIntensity;
     renderer.toneMappingExposure = preset.exposure;
+    shadowDirty = true;
     const root = document.documentElement.style;
     root.setProperty('--sky', hexString(preset.haze));
     root.setProperty('--vignette', preset.vignette);
@@ -201,8 +226,8 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
       shadowCamera.updateProjectionMatrix();
     }
 
-    const texelU = (2 * halfU) / shadowMapSize;
-    const texelV = (2 * halfV) / shadowMapSize;
+    const texelU = (2 * halfU) / sun.shadow.mapSize.x;
+    const texelV = (2 * halfV) / sun.shadow.mapSize.y;
     const centerU = Math.round(windowCenter(minU, maxU, halfU, focus.dot(lightRight)) / texelU) * texelU;
     const centerV = Math.round(windowCenter(minV, maxV, halfV, focus.dot(lightUp)) / texelV) * texelV;
     shadowCenter
@@ -218,22 +243,63 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
   };
 
   const fitToHost = () => {
+    settings = resolveTier(tier, deviceLimits());
     camera.aspect = host.clientWidth / host.clientHeight;
     camera.fov = fovForAspect(camera.aspect);
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxPixelRatio()));
+    renderer.setPixelRatio(settings.pixelRatio);
     renderer.setSize(host.clientWidth, host.clientHeight);
   };
   fitToHost();
+
+  const applyTier = () => {
+    fitToHost();
+    shadowDirty = true;
+    const shadow = sun.shadow;
+    if (shadow.mapSize.x === settings.shadowMapSize) return;
+    shadow.mapSize.setScalar(settings.shadowMapSize);
+    // three only reallocates a missing map; the new one must render this same frame or the lights bind a stale or null texture.
+    if (shadow.map) {
+      shadow.map.depthTexture?.dispose();
+      shadow.map.dispose();
+      shadow.map = null;
+    }
+  };
+  const setTier = (next: number) => {
+    tier = next;
+    applyTier();
+  };
+
+  const render = () => {
+    const due = frameIndex++ % settings.shadowEvery === 0;
+    renderer.shadowMap.needsUpdate = shadowDirty || due;
+    shadowDirty = false;
+    renderer.render(scene, camera);
+  };
+
   const watchPixelRatio = () => {
     window
       .matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
-      .addEventListener('change', () => (fitToHost(), watchPixelRatio()), { once: true });
+      .addEventListener('change', () => (applyTier(), watchPixelRatio()), { once: true });
   };
-  window.addEventListener('resize', fitToHost);
+  window.addEventListener('resize', applyTier);
   watchPixelRatio();
 
-  return { renderer, scene, camera, sun, hemi, setLighting, followView };
+  return {
+    renderer,
+    scene,
+    camera,
+    sun,
+    hemi,
+    gpu: gpuName(renderer.getContext()),
+    get settings() {
+      return settings;
+    },
+    setLighting,
+    followView,
+    setTier,
+    render,
+  };
 }
 
 function groundHit(camera: THREE.PerspectiveCamera, nx: number, ny: number, out: THREE.Vector3): THREE.Vector3 {

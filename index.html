@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="is-warming">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
@@ -166,6 +166,13 @@
                 <span class="setting__name">Screen shake</span><span class="setting__state" aria-hidden="true">On</span>
               </button>
               <p id="menu-shake-note" class="setting__note" hidden>Off while your device is set to reduce motion.</p>
+              <div id="menu-graphics" class="setting setting--choice" role="radiogroup" aria-labelledby="menu-graphics-name">
+                <span id="menu-graphics-name" class="setting__name">Graphics</span>
+                <span class="choice">
+                  <button type="button" role="radio" aria-checked="true" data-graphics="auto">Auto</button><span class="choice__dot" aria-hidden="true">·</span><button type="button" role="radio" aria-checked="false" tabindex="-1" data-graphics="high">High</button><span class="choice__dot" aria-hidden="true">·</span><button type="button" role="radio" aria-checked="false" tabindex="-1" data-graphics="low">Low</button>
+                </span>
+              </div>
+              <p id="menu-graphics-note" class="setting__note" hidden>Lowered to keep battles smooth on this device. Choose High for full detail.</p>
             </div>
             <div class="menu__exits">
               <button id="menu-quit" class="button button--quiet" type="button">Save and quit to title</button>
@@ -210,6 +217,9 @@
             <button id="new-run" class="button button--quiet" type="button">Start a new run</button>
           </div>
           <p id="records" class="records"></p>
+          <details id="title-settings" class="report title__settings">
+            <summary>Settings</summary>
+          </details>
           <p class="rotate-note"><svg class="icon" aria-hidden="true"><use href="#i-rotate"/></svg>Sideways shows more of the field.</p>
         </div>
       </div>

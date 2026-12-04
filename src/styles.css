@@ -47,6 +47,15 @@
   display: none !important;
 }
 
+.is-warming,
+.is-warming body {
+  background: var(--woad-deep);
+}
+
+.is-warming #app {
+  visibility: hidden;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -2548,7 +2557,7 @@ button:disabled {
 }
 
 @media (hover: hover) {
-  .setting:hover:not([aria-disabled='true']) {
+  button.setting:hover:not([aria-disabled='true']) {
     background: rgba(255, 255, 255, 0.05);
   }
 }
@@ -2579,6 +2588,97 @@ button:disabled {
   margin: 8px 4px 0;
   font-size: var(--step--1);
   color: var(--mist);
+  text-wrap: pretty;
+}
+
+.setting--choice {
+  padding-block: 0;
+}
+
+.choice {
+  --choice-pad: 6px;
+  display: flex;
+  align-items: center;
+  margin-right: calc(-1 * var(--choice-pad));
+}
+
+.touch .choice {
+  --choice-pad: 11px;
+}
+
+.choice button {
+  position: relative;
+  min-height: 44px;
+  padding: 0 var(--choice-pad);
+  border: 0;
+  background: none;
+  color: var(--mist);
+  font-weight: 700;
+}
+
+.choice button[aria-checked='true'] {
+  color: var(--or);
+}
+
+.choice button[aria-checked='true']::after {
+  content: '';
+  position: absolute;
+  left: var(--choice-pad);
+  right: var(--choice-pad);
+  bottom: -1px;
+  border-top: 2px solid var(--or);
+}
+
+@media (hover: hover) {
+  .choice button[aria-checked='false']:hover {
+    color: var(--argent);
+  }
+}
+
+.choice button:focus-visible {
+  outline-offset: -2px;
+}
+
+.choice__dot {
+  color: var(--line);
+}
+
+.title__settings {
+  max-width: 360px;
+  margin: 18px 0 0;
+}
+
+.title__settings > summary {
+  width: max-content;
+  font-family: var(--body);
+  font-weight: 500;
+  color: var(--mist);
+}
+
+@media (hover: hover) {
+  .title__settings > summary:hover {
+    color: var(--argent);
+  }
+}
+
+.title__settings .menu__settings {
+  margin: 0;
+}
+
+@media (min-width: 721px) and (min-height: 541px) {
+  .title__settings {
+    position: relative;
+  }
+  .title__settings[open] > summary {
+    margin-bottom: 0;
+  }
+  .title__settings .menu__settings {
+    position: absolute;
+    top: calc(100% + 10px);
+    left: 0;
+    right: 0;
+    padding-bottom: 8px;
+  }
 }
 
 .menu__exits {
@@ -3016,6 +3116,18 @@ button:disabled {
   }
   .records {
     margin-top: 14px;
+  }
+  .levels__inner:has(> .title__settings[open]) > :is(.levels__lede, .records) {
+    display: none;
+  }
+  .levels__title:has(~ .title__settings[open]) {
+    margin-bottom: 14px;
+  }
+  .title__settings[open] {
+    margin-top: 8px;
+  }
+  .title__settings[open] > summary {
+    margin-bottom: 0;
   }
 }
 

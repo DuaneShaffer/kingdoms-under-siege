@@ -43,7 +43,7 @@ On a phone or tablet:
 | Inspect, upgrade, sell | Tap a tower |
 | Look around | Drag with one finger; pinch to zoom |
 
-You can build and upgrade during a wave. Screen shake can be turned off in the pause menu. The game pauses itself if you switch away from the tab.
+You can build and upgrade during a wave. Screen shake can be turned off in the pause menu. Graphics detail adjusts itself to your device; you can set it to High or Low under Settings on the title screen or in the pause menu. The game pauses itself if you switch away from the tab.
 
 ## How it plays
 

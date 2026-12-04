@@ -147,7 +147,7 @@ export function createDebugPanel(hooks: DebugHooks): void {
   const readout = panel.querySelector<HTMLOutputElement>('[data-readout]')!;
   const syncControls = (stage: Stage) => {
     const { calls, triangles } = stage.renderer.info.render;
-    readout.textContent = `${calls} calls · ${(triangles / 1000).toFixed(1)}k tris · ${frameMs.toFixed(1)} ms`;
+    readout.textContent = `${calls} calls · ${(triangles / 1000).toFixed(1)}k tris · ${frameMs.toFixed(1)} ms · ${stage.renderer.getPixelRatio().toFixed(2)}x · shadow ${stage.sun.shadow.mapSize.x}`;
     const tone = Object.keys(TONE_MAPPINGS).find((k) => TONE_MAPPINGS[k] === stage.renderer.toneMapping);
     if (tone && document.activeElement !== toneSelect) toneSelect.value = tone;
     for (const s of SLIDERS) {

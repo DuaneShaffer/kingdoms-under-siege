@@ -1,0 +1,38 @@
+import * as THREE from 'three';
+import type { EnemyKind, ProjectileKind, TowerKind } from '../data/types';
+import { createEnemyModel, createProjectileModel, createTowerModel } from './models';
+
+const ENEMY_KINDS: readonly EnemyKind[] = ['goblin', 'wolf', 'orc', 'shaman', 'harpy', 'knight'];
+const TOWER_KINDS: readonly TowerKind[] = ['watchtower', 'bombard', 'frost', 'banner'];
+const PROJECTILE_KINDS: readonly ProjectileKind[] = ['arrow', 'shell', 'frost'];
+const TOWER_FORMS: readonly [number | null, number][] = [
+  [null, 0],
+  [0, 1],
+  [0, 2],
+  [1, 1],
+  [1, 2],
+];
+
+function ghostCopy(kind: TowerKind): THREE.Object3D {
+  const root = createTowerModel(kind, null, 0).root;
+  root.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const material = (o.material as THREE.Material).clone();
+    material.transparent = true;
+    material.depthWrite = false;
+    o.material = material;
+  });
+  return root;
+}
+
+export function buildPrewarm(): THREE.Group {
+  const group = new THREE.Group();
+  for (const kind of ENEMY_KINDS) group.add(createEnemyModel(kind).root);
+  for (const kind of TOWER_KINDS) {
+    for (const [branch, tier] of TOWER_FORMS) group.add(createTowerModel(kind, branch, tier).root);
+    group.add(ghostCopy(kind));
+  }
+  for (const kind of PROJECTILE_KINDS) group.add(createProjectileModel(kind).object);
+  group.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })));
+  return group;
+}

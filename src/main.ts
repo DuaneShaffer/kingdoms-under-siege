@@ -19,7 +19,23 @@ import { Game, PLACEMENT_MESSAGES } from './sim/game';
 import { CameraRig, CLICK_SLOP, isTyping, TOUCH_SLOP } from './render/cameraRig';
 import { Effects } from './render/effects';
 import { PlacementGhost } from './render/ghost';
-import { createStage, isTouchDevice } from './render/stage';
+import { buildPrewarm } from './render/prewarm';
+import {
+  canonicalTier,
+  CPU_CAP_FPS,
+  dueForFrame,
+  frameBudget,
+  FrameGovernor,
+  type GraphicsMode,
+  guessTier,
+  LOW_TIER,
+  readSavedTier,
+  stepTier,
+  TOP_TIER,
+  VsyncEstimate,
+  vsyncsPerFrame,
+} from './render/quality';
+import { createStage, deviceLimits, isTouchDevice } from './render/stage';
 import { EntityViews, FLY_HEIGHT } from './render/views';
 import { buildWorld, disposeWorld } from './render/world';
 import * as C from './render/palette';
@@ -47,7 +63,11 @@ const PICK_DISTANCE = 0.6;
 const TOUCH_PICK_DISTANCE = 1;
 const TOUCH_CONFIRM_DISTANCE = 0.6;
 const LONG_PRESS_MS = 550;
-const throttleTitle = isTouchDevice();
+const GRAPHICS_STORAGE_KEY = 'kus-graphics';
+const QUALITY_STORAGE_KEY = 'kus.quality.v1';
+const GRAPHICS_MODES: readonly GraphicsMode[] = ['auto', 'high', 'low'];
+const FIRST_FRAME_HOLD_MS = 2000;
+const WARM_UP_TIMEOUT_MS = 4000;
 
 const sceneHost = document.getElementById('scene')!;
 const floatLayer = document.getElementById('float-layer')!;
@@ -59,15 +79,29 @@ let game = new Game(run ? levelFor(run) : LEVELS[0], run ? loadoutFor(run) : und
 const stage = createStage(sceneHost, Math.max(HALF_WIDTH, HALF_DEPTH) + 4);
 let world = buildWorld(game);
 stage.scene.add(world.group);
+const prewarm = buildPrewarm();
 const rig = new CameraRig(stage.camera, stage.renderer.domElement, HALF_WIDTH, HALF_DEPTH);
 const views = new EntityViews(stage.scene, stage.camera, game);
 const effects = new Effects(stage.scene, stage.camera, floatLayer);
 const ghost = new PlacementGhost(stage.scene);
 
-const battleDefaults = (): Omit<HudState, 'muted' | 'shake'> => ({ buildKind: null, abilityKind: null, selectedTowerId: null, paused: false, speed: 1 });
+type Preferences = 'muted' | 'shake' | 'graphics' | 'graphicsLowered';
+const battleDefaults = (): Omit<HudState, Preferences> => ({ buildKind: null, abilityKind: null, selectedTowerId: null, paused: false, speed: 1 });
 const SHAKE_STORAGE_KEY = 'kus-shake';
-const state: HudState = { ...battleDefaults(), muted: audio.muted, shake: localStorage.getItem(SHAKE_STORAGE_KEY) !== 'off' };
+const state: HudState = {
+  ...battleDefaults(),
+  muted: audio.muted,
+  shake: localStorage.getItem(SHAKE_STORAGE_KEY) !== 'off',
+  graphics: readGraphicsMode(),
+  graphicsLowered: false,
+};
 rig.shakeEnabled = state.shake;
+const vsync = new VsyncEstimate();
+let warming = true;
+let governor = startGovernor();
+let lastFrameAt = -1;
+let lastWorkMs = 0;
+let elapsed = 0;
 let hover: THREE.Vector3 | null = null;
 let pointerDown: { id: number; x: number; y: number; touch: boolean; longPressed: boolean } | null = null;
 let longPressTimer = 0;
@@ -76,7 +110,6 @@ let revealPending = false;
 const inspectorPanel = document.getElementById('inspector')!;
 let touchPreview: { x: number; z: number; kind: TowerKind | AbilityKind } | null = null;
 let touchHint: string | null = null;
-let titleDt = 0;
 let pausedWhileHidden = false;
 let castleShake = 0;
 let smokeTimer = 0;
@@ -110,6 +143,7 @@ const hud = new Hud({
   deselect: () => (state.selectedTowerId = null),
   toggleSound: () => (state.muted = audio.toggleMute()),
   toggleShake: () => toggleShake(),
+  setGraphics: (mode) => setGraphics(mode),
   newRun: () => beginRun(),
   continueRun: () => continueRun(),
   takeFree: (index) => takeFreeReward(index),
@@ -126,9 +160,7 @@ const hud = new Hud({
 function loadBattle(current: RunState): void {
   const level = levelFor(current);
   game = new Game(level, loadoutFor(current));
-  disposeWorld(world);
-  world = buildWorld(game);
-  stage.scene.add(world.group);
+  swapWorld();
   world.setClearings(game.towers);
   stage.setLighting(level.lighting);
   views.reset(game);
@@ -149,6 +181,15 @@ function loadBattle(current: RunState): void {
   hud.hideEnding();
   hud.hideMenu();
   hud.hideTitle();
+  governor.hold(performance.now());
+}
+
+function swapWorld(): void {
+  const old = world;
+  world = buildWorld(game);
+  stage.scene.add(world.group);
+  stage.renderer.compile(world.group, stage.camera, stage.scene);
+  disposeWorld(old);
 }
 
 function beginRun(): void {
@@ -262,9 +303,7 @@ function prepareTitleScene(saved: RunState | null): void {
   const level = saved ? levelFor(saved) : LEVELS[0];
   if (game.level !== level || game.wavesStarted > 0 || game.towers.length > 0) {
     game = new Game(level, saved ? loadoutFor(saved) : undefined);
-    disposeWorld(world);
-    world = buildWorld(game);
-    stage.scene.add(world.group);
+    swapWorld();
     views.reset(game);
   }
   stage.setLighting(level.lighting);
@@ -280,6 +319,7 @@ function prepareTitleScene(saved: RunState | null): void {
   hud.setFallen(false);
   hud.setCursorHint(null);
   showTouchHint(null);
+  governor.hold(performance.now());
 }
 
 function showEnding(current: RunState): void {
@@ -324,6 +364,50 @@ function toggleShake(): void {
   state.shake = !state.shake;
   rig.shakeEnabled = state.shake;
   localStorage.setItem(SHAKE_STORAGE_KEY, state.shake ? 'on' : 'off');
+}
+
+function readGraphicsMode(): GraphicsMode {
+  const saved = localStorage.getItem(GRAPHICS_STORAGE_KEY);
+  return GRAPHICS_MODES.find((mode) => mode === saved) ?? 'auto';
+}
+
+function startGovernor(): FrameGovernor {
+  const start =
+    state.graphics === 'high'
+      ? TOP_TIER
+      : state.graphics === 'low'
+        ? LOW_TIER
+        : (readSavedTier(localStorage.getItem(QUALITY_STORAGE_KEY), stage.gpu) ?? guessTier(stage.gpu));
+  const tier = state.graphics === 'auto' ? canonicalTier(start, deviceLimits()) : start;
+  stage.setTier(tier);
+  state.graphicsLowered = state.graphics === 'auto' && tier < TOP_TIER;
+  return new FrameGovernor(tier, TOP_TIER, (t, dir) => stepTier(t, dir, deviceLimits()));
+}
+
+function setGraphics(mode: GraphicsMode): void {
+  if (mode === state.graphics) return;
+  state.graphics = mode;
+  localStorage.setItem(GRAPHICS_STORAGE_KEY, mode);
+  governor = startGovernor();
+  governor.hold(performance.now());
+}
+
+function frameCapFps(): number {
+  return governor.capped ? CPU_CAP_FPS : stage.settings.frameCapFps;
+}
+
+function feedGovernor(interval: number, previousWorkMs: number, k: number, now: number): void {
+  if (state.graphics !== 'auto' || interval <= 0) return;
+  if (hud.menuOpen || hud.endingOpen) {
+    governor.hold(now);
+    return;
+  }
+  const calm = hud.titleOpen || state.paused || game.phase === 'planning';
+  const next = governor.sample(interval, frameBudget(vsync.ms, k), now, calm, previousWorkMs);
+  if (next !== null) stage.setTier(next);
+  state.graphicsLowered = governor.tier < TOP_TIER || governor.capped;
+  const save = governor.tierToSave(now, vsync.ms);
+  if (save !== null) localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify({ tier: save, gpu: stage.gpu }));
 }
 
 function toggleBuild(kind: TowerKind): void {
@@ -537,7 +621,9 @@ canvas.addEventListener('pointercancel', (e) => {
   if (e.pointerId === pointerDown?.id) releasePress();
 });
 
+window.addEventListener('resize', () => governor.hold(performance.now()));
 document.addEventListener('visibilitychange', () => {
+  governor.hold(performance.now());
   if (!document.hidden) {
     if (pausedWhileHidden && state.paused) hud.toast('Paused while you were away.');
     pausedWhileHidden = false;
@@ -553,7 +639,7 @@ document.addEventListener('mousedown', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (isTyping(e) || e.repeat) return;
+  if (warming || isTyping(e) || e.repeat) return;
   if (e.code === 'KeyM') {
     state.muted = audio.toggleMute();
     return;
@@ -809,23 +895,35 @@ function updatePendingEnding(dt: number): void {
   if (run) showEnding(run);
 }
 
-const clock = new THREE.Clock();
-function frame(): void {
+function frame(now: number): void {
   requestAnimationFrame(frame);
+  vsync.add(now);
   if (document.hidden) return;
-  const dt = Math.min(clock.getDelta(), MAX_FRAME_DT);
+  const k = vsyncsPerFrame(vsync.ms, frameCapFps(), hud.titleOpen && stage.settings.titleHalfRate);
+  if (lastFrameAt >= 0 && k > 1 && !dueForFrame(now - lastFrameAt, vsync.ms, k)) return;
+  const workStart = performance.now();
+  if (lastFrameAt < 0) governor.hold(now, FIRST_FRAME_HOLD_MS);
+  const interval = lastFrameAt < 0 ? 0 : now - lastFrameAt;
+  const dt = Math.min(interval / 1000, MAX_FRAME_DT);
+  lastFrameAt = now;
+  elapsed += dt;
   frameCount++;
-  if (hud.titleOpen) {
-    titleDt += dt;
-    if (throttleTitle && frameCount % 2 === 1) return;
-    world.update(clock.elapsedTime, titleDt);
-    rig.drift(titleDt);
-    titleDt = 0;
-    stage.followView(rig.zoomDistance);
-    stage.renderer.render(stage.scene, stage.camera);
-    return;
-  }
-  world.update(clock.elapsedTime, dt);
+  if (hud.titleOpen) drawTitle(dt);
+  else drawBattle(dt);
+  feedGovernor(interval, lastWorkMs, k, now);
+  lastWorkMs = performance.now() - workStart;
+}
+
+function drawTitle(dt: number): void {
+  world.update(elapsed, dt);
+  rig.drift(dt);
+  stage.followView(rig.zoomDistance);
+  hud.syncSettings(state);
+  stage.render();
+}
+
+function drawBattle(dt: number): void {
+  world.update(elapsed, dt);
   const simDt = state.paused ? 0 : dt * state.speed;
   game.update(simDt);
   for (const event of game.drainEvents()) handleEvent(event);
@@ -841,7 +939,7 @@ function frame(): void {
   updateGhost();
   hud.update(game, state);
   revealSelectedTower();
-  stage.renderer.render(stage.scene, stage.camera);
+  stage.render();
 }
 
 function revealSelectedTower(): void {
@@ -863,8 +961,24 @@ function revealSelectedTower(): void {
   else rig.reveal(tower.x, tower.z, sheet.right + (view.right - sheet.right) / 2, view.top + view.height * 0.5);
 }
 
-showTitle();
-requestAnimationFrame(frame);
+async function warmUp(): Promise<void> {
+  prepareTitleScene(store.load());
+  stage.followView(rig.zoomDistance);
+  const compiled = Promise.all([stage.renderer.compileAsync(stage.scene, stage.camera), stage.renderer.compileAsync(prewarm, stage.camera, stage.scene)]);
+  await Promise.race([compiled, new Promise((resolve) => setTimeout(resolve, WARM_UP_TIMEOUT_MS))]);
+  // compileAsync skips the shadow pass; its depth programs only compile in a real render.
+  stage.render();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+function reveal(): void {
+  warming = false;
+  document.documentElement.classList.remove('is-warming');
+  showTitle();
+  requestAnimationFrame(frame);
+}
+
+warmUp().then(reveal, reveal);
 
 if (import.meta.env.DEV) {
   createDebugPanel({
@@ -887,6 +1001,9 @@ if (import.meta.env.DEV) {
       stage,
       rig,
       state,
+      get quality() {
+        return { mode: state.graphics, tier: governor.tier, capped: governor.capped, vsyncMs: vsync.ms, settings: stage.settings };
+      },
       get run() {
         return run;
       },

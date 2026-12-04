@@ -8,6 +8,7 @@ import { canBuy, canReroll, describeReward, type Earnings, earningsFor, type Rew
 import type { RunRecords } from '../runStore';
 import type { Buff, Tower } from '../sim/entities';
 import type { Game, Phase } from '../sim/game';
+import type { GraphicsMode } from '../render/quality';
 import { isTouchDevice } from '../render/stage';
 import { icon, ICON_SPRITE, type IconName } from './icons';
 
@@ -23,6 +24,7 @@ export interface HudActions {
   deselect(): void;
   toggleSound(): void;
   toggleShake(): void;
+  setGraphics(mode: GraphicsMode): void;
   newRun(): void;
   continueRun(): void;
   takeFree(index: number): void;
@@ -44,6 +46,8 @@ export interface HudState {
   speed: number;
   muted: boolean;
   shake: boolean;
+  graphics: GraphicsMode;
+  graphicsLowered: boolean;
 }
 
 const LAYOUT_SETTLE_MS = 450;
@@ -222,6 +226,12 @@ export class Hud {
   private readonly menuSound = byId<HTMLButtonElement>('menu-sound');
   private readonly menuShake = byId<HTMLButtonElement>('menu-shake');
   private readonly menuShakeNote = byId('menu-shake-note');
+  private readonly menuGraphics = byId('menu-graphics');
+  private readonly graphicsChoices = [...this.menuGraphics.querySelectorAll<HTMLButtonElement>('[data-graphics]')];
+  private readonly menuGraphicsNote = byId('menu-graphics-note');
+  private readonly settings = document.querySelector<HTMLElement>('.menu__settings')!;
+  private readonly menuExits = document.querySelector<HTMLElement>('.menu__exits')!;
+  private readonly titleSettings = byId('title-settings');
   private readonly title = byId('title');
   private readonly app = byId('app');
   private readonly help = byId('help');
@@ -261,6 +271,7 @@ export class Hud {
   private shownSpeed = NaN;
   private shownMuted: boolean | null = null;
   private shownShake: 'on' | 'off' | 'reduced' | null = null;
+  private shownGraphics: string | null = null;
   private inspected: InspectedTower | null = null;
   private actionKind: TowerKind | AbilityKind | null | undefined = undefined;
   private actionCost = NaN;
@@ -311,6 +322,8 @@ export class Hud {
     this.menuShake.addEventListener('click', () => {
       if (!reducedMotion.matches) actions.toggleShake();
     });
+    for (const choice of this.graphicsChoices) choice.addEventListener('click', () => actions.setGraphics(choice.dataset.graphics as GraphicsMode));
+    this.menuGraphics.addEventListener('keydown', (e) => this.onGraphicsKey(e));
     byId('continue-run').addEventListener('click', () => actions.continueRun());
     byId('new-run').addEventListener('click', () => actions.newRun());
     this.inspector.addEventListener('click', (e) => this.onInspectorClick(e));
@@ -339,6 +352,7 @@ export class Hud {
   }
 
   showMenu(game: Game, run: RunState): void {
+    this.menuExits.before(this.settings);
     this.menu.hidden = false;
     this.syncBackdrop();
     const wave = game.wavesStarted ? `wave ${game.wavesStarted} of ${game.totalWaves}` : 'before the first wave';
@@ -678,6 +692,7 @@ export class Hud {
   }
 
   showTitle(run: RunState | null, records: RunRecords): void {
+    this.titleSettings.append(this.settings);
     this.title.hidden = false;
     this.app.classList.add('is-title');
     this.app.classList.remove('is-paused');
@@ -735,6 +750,10 @@ export class Hud {
       this.speedCycle.setAttribute('aria-label', `Game speed ${state.speed}×`);
       this.speedCycle.classList.toggle('is-fast', state.speed > 1);
     }
+    this.syncSettings(state);
+  }
+
+  syncSettings(state: HudState): void {
     if (state.muted !== this.shownMuted) {
       this.shownMuted = state.muted;
       this.sound.innerHTML = `${state.muted ? 'Sound off' : 'Sound on'} <kbd>M</kbd>`;
@@ -754,6 +773,31 @@ export class Hud {
         this.menuShake.removeAttribute('aria-describedby');
       }
     }
+    const graphics = `${state.graphics}:${state.graphicsLowered}`;
+    if (graphics !== this.shownGraphics) {
+      this.shownGraphics = graphics;
+      for (const choice of this.graphicsChoices) {
+        const checked = choice.dataset.graphics === state.graphics;
+        choice.setAttribute('aria-checked', String(checked));
+        choice.tabIndex = checked ? 0 : -1;
+      }
+      const lowered = state.graphics === 'auto' && state.graphicsLowered;
+      this.menuGraphicsNote.hidden = !lowered;
+      if (lowered) this.menuGraphics.setAttribute('aria-describedby', this.menuGraphicsNote.id);
+      else this.menuGraphics.removeAttribute('aria-describedby');
+    }
+  }
+
+  private onGraphicsKey(e: KeyboardEvent): void {
+    const step = GRAPHICS_KEY_STEPS[e.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const choices = this.graphicsChoices;
+    const from = choices.findIndex((c) => c.getAttribute('aria-checked') === 'true');
+    const target = choices[(from + step + choices.length) % choices.length];
+    target.focus();
+    this.actions.setGraphics(target.dataset.graphics as GraphicsMode);
   }
 
   private renderCouncil(game: Game): void {
@@ -1032,6 +1076,8 @@ function isUnchanged(seen: InspectedTower | null, tower: Tower): boolean {
 function affordFraction(gold: number, cost: number): number {
   return cost ? Math.min(100, Math.floor((gold * 100) / cost)) : 100;
 }
+
+const GRAPHICS_KEY_STEPS: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 function showSetting(button: HTMLElement, on: boolean): void {
   button.setAttribute('aria-pressed', String(on));

@@ -154,7 +154,7 @@ export class CameraRig {
       Math.cos(this.driftTime * 0.037) * this.halfDepth * 0.3,
     );
     this.desiredDistance = THREE.MathUtils.clamp(this.fitDistance() * 0.72, this.minDistance, this.maxDistance);
-    const smoothing = 1 - Math.exp(-dt * DRIFT_SMOOTHING_RATE);
+    const smoothing = reducedMotion.matches ? 1 : 1 - Math.exp(-dt * DRIFT_SMOOTHING_RATE);
     this.distance += (this.desiredDistance - this.distance) * smoothing;
     this.target.lerp(this.desiredTarget, smoothing);
     this.apply();
