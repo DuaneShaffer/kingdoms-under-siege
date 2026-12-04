@@ -1,0 +1,52 @@
+const SNOWFLAKE_ARM =
+  'M10.8 2h2.4v3.6l2.3-1.8 1.3 1.7-3.6 2.8v7.4l3.6 2.8-1.3 1.7-2.3-1.8V22h-2.4v-3.6l-2.3 1.8-1.3-1.7 3.6-2.8V8.3L7.2 5.5l1.3-1.7 2.3 1.8z';
+
+const snowflake = [0, 60, 120].map((deg) => `<path transform="rotate(${deg} 12 12)" d="${SNOWFLAKE_ARM}"/>`).join('');
+
+const SWORD = 'M12 1l1.5 2.3V15h-3V3.3zM7.2 15h9.6v2H7.2zM10.9 17h2.2v3.4h-2.2zM12 19.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2z';
+
+function arrow(cx: number, top: number, length: number): string {
+  return `M${cx - 1.2} ${top}h2.4v${length - 5}h2.4l-3.6 5-3.6-5h2.4z`;
+}
+
+const GLYPHS = {
+  watchtower:
+    '<path fill-rule="evenodd" d="M5 2h3v2.5h2.5V2h3v2.5H16V2h3v6.5l-2 2V22H7V10.5l-2-2zM11 11.5h2v5h-2zM10 22v-2.5a2 2 0 0 1 4 0V22z"/>',
+  bombard:
+    '<path transform="rotate(-38 10 13)" d="M3.5 9.5h11v7h-11zM14.5 8.3h2.8v9.4h-2.8z"/><path d="M2.5 18.5h15V22h-15z"/><circle cx="20.2" cy="4.2" r="2.5"/>',
+  frost: snowflake,
+  banner: '<path d="M4 3.5h2.2V22H4z"/><path d="M6.2 4.5H21l-3.6 4.75L21 14H6.2z"/><circle cx="5.1" cy="2.6" r="1.8"/>',
+  volley: `<g transform="rotate(-22 12 12)"><path d="${arrow(5, 2, 13)}"/><path d="${arrow(12, 7, 14)}"/><path d="${arrow(19, 3, 13)}"/></g>`,
+  freeze: `<g transform="translate(8.5 0) scale(.65)">${snowflake}</g><path d="M1.5 15.5c4-2.6 9-2.8 13.5-.4 2 1 3.8 1 5.3-.3-.6 2.7-3.4 3.9-6.3 2.6-4.2-1.9-8.3-2.3-12.5-1.9zM3 20c3-1.6 6.5-1.7 9.5-.3 1.4.7 2.7.7 3.8-.1-.6 2-2.7 2.8-4.7 1.9-2.8-1.3-5.6-1.6-8.6-1.5z"/>`,
+  goblin:
+    '<path d="M7.6 10.2 1 5.5l3.4 7.8 3.6 1.4zM16.4 10.2 23 5.5l-3.4 7.8-3.6 1.4z"/><path fill-rule="evenodd" d="M12 5.5c3.6 0 5.5 2.8 5.5 6.6 0 4.6-2.6 7.9-5.5 7.9s-5.5-3.3-5.5-7.9c0-3.8 1.9-6.6 5.5-6.6zM8.6 11.2l2.4.9-.4 1.2-2.2-.6zM15.4 11.2l-2.4.9.4 1.2 2.2-.6zM9.8 16.2h4.4l-2.2 1.3z"/>',
+  wolf: '<path fill-rule="evenodd" d="M2 2l6 5.5h8L22 2l-.5 9-3.5 4-3.5 7h-5L6 15l-3.5-4zM7.5 10.5l3.3 1.6-.5 1.3-2.8-1.2zM16.5 10.5l-3.3 1.6.5 1.3 2.8-1.2zM10.4 18.2h3.2L12 20z"/>',
+  orc: '<path fill-rule="evenodd" d="M6 8.5C6 6.3 8 5 12 5s6 1.3 6 3.5V16c0 3.3-2.7 6-6 6s-6-2.7-6-6zM7.8 11h3.2v1.6H7.8zM13 11h3.2v1.6H13zM8.6 19.6l.6-4.4 1.6 4z M15.4 19.6l-.6-4.4-1.6 4z"/><path d="M6.4 9.2C3.4 8.4 2 5.4 2.6 1.8c.9 2.6 2.6 4 4.9 4.4zM17.6 9.2c3-.8 4.4-3.8 3.8-7.4-.9 2.6-2.6 4-4.9 4.4z"/>',
+  shaman:
+    '<path d="M4.2 22.2 13.4 8.8l1.7 1.2-9.2 13.4z"/><circle cx="16.6" cy="6.2" r="4.4"/><path d="M20.6 12.4l.8 1.8 1.8.8-1.8.8-.8 1.8-.8-1.8-1.8-.8 1.8-.8z"/>',
+  harpy:
+    '<path d="M2.5 21C3.6 11.5 10 4 21.5 2.5c-.9 2.1-2.2 3.3-4.2 3.8 1.5.5 2.7.3 3.8-.3-1 2.4-2.6 3.7-4.8 4.2 1.4.4 2.5.3 3.6-.2-1.3 2.4-3.2 3.7-5.6 4.1 1.1.5 2.2.5 3.3.1-1.8 2.5-4.4 3.6-7.2 3.4C8.6 18.5 5.4 19.6 2.5 21z"/>',
+  knight:
+    '<path fill-rule="evenodd" d="M5 5.5C5 3.3 8 2 12 2s7 1.3 7 3.5V18l-3 4H8l-3-4zM6.6 9.8h10.8v1.9H6.6zM11.1 11.7h1.8v6.3h-1.8z"/>',
+  coin: '<path fill-rule="evenodd" d="M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18zM12 5.6a6.4 6.4 0 1 0 0 12.8 6.4 6.4 0 1 0 0-12.8zM12 7.1a4.9 4.9 0 1 1 0 9.8 4.9 4.9 0 1 1 0-9.8z"/>',
+  shield:
+    '<path fill-rule="evenodd" d="M3 1.5h18V18l-9 4.5L3 18zM12 5.25l1.9 4.5h4.5l-3.75 3 1.5 4.5L12 14.25l-4.15 3 1.5-4.5-3.75-3h4.5z"/>',
+  swords: `<path transform="rotate(-45 12 12)" d="${SWORD}"/><path transform="rotate(45 12 12)" d="${SWORD}"/>`,
+  crown:
+    '<path d="M2.5 8.5 7 12.5l5-7 5 7 4.5-4-2 10h-15z"/><path d="M4.5 19.5h15V22h-15z"/><path d="M2.5 5.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 1 1 0-3.2zM12 2.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 1 1 0-3.2zM21.5 5.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 1 1 0-3.2z"/>',
+  hammer:
+    '<g transform="rotate(40 12 12)"><path d="M5 2.5h10.5L19 4.5v3.5h-3.5l-1-1.5H5z"/><path d="M10.6 6.5h2.8V22.5h-2.8z"/></g>',
+  rotate:
+    '<path fill-rule="evenodd" d="M4.5 10a1.5 1.5 0 0 1 1.5-1.5h12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 16zM6.5 10.5v5h11v-5z"/><path d="M3.5 7.2A9 9 0 0 1 15 3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M14.2 1l4 2.6-4.1 2.3z"/>',
+  hourglass: '<path d="M4 1.8h16v2.4H4zM4 19.8h16v2.4H4z"/><path d="M6.4 4.2h11.2L12.6 11.6h-1.2zM11.4 12.4h1.2l5 7.4H6.4z"/>',
+} as const;
+
+export type IconName = keyof typeof GLYPHS;
+
+export const ICON_SPRITE = `<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">${Object.entries(GLYPHS)
+  .map(([name, body]) => `<symbol id="i-${name}" viewBox="0 0 24 24">${body}</symbol>`)
+  .join('')}</svg>`;
+
+export function icon(name: IconName, cls?: string): string {
+  return `<svg class="icon${cls ? ` ${cls}` : ''}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+}

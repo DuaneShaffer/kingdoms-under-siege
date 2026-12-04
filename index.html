@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#1b2540" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Kingdoms" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M4 2h24v22l-12 6-12-6z' fill='%232f4580'/><path d='M16 7l2.5 6h6l-5 4 2 6-5.5-4-5.5 4 2-6-5-4h6z' fill='%23e2b33c'/></svg>" />
+    <title>Kingdoms Under Siege</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="scene"></div>
+      <div id="float-layer" aria-hidden="true"></div>
+      <div id="frost-overlay" aria-hidden="true"></div>
+      <div id="damage-overlay" aria-hidden="true"></div>
+      <div id="curtain" aria-hidden="true"></div>
+      <div id="battle-intro" class="intro" aria-hidden="true">
+        <span id="intro-eyebrow" class="intro__count"></span>
+        <h2 id="intro-name" class="intro__name"></h2>
+      </div>
+      <div id="wave-banner" class="wave-banner" aria-hidden="true">
+        <span id="wave-banner-title" class="wave-banner__title"></span>
+        <span id="wave-banner-sub" class="wave-banner__sub"></span>
+      </div>
+      <p id="announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
+
+      <header class="pennant" aria-label="Kingdom">
+        <h1 class="pennant__title" id="level-name">Ashford</h1>
+        <p class="pennant__run" id="run-progress">Battle 1 of 5</p>
+        <dl class="pennant__stats">
+          <div class="stat stat--gold">
+            <dt><svg class="icon" aria-hidden="true"><use href="#i-coin"/></svg><span class="stat__label">gold</span></dt>
+            <dd id="gold">350</dd>
+          </div>
+          <div class="stat stat--lives" id="lives-stat">
+            <dt><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="stat__label">lives</span></dt>
+            <dd id="lives">20</dd>
+          </div>
+          <div class="stat stat--wave">
+            <dt><svg class="icon" aria-hidden="true"><use href="#i-swords"/></svg><span class="stat__label">Wave</span></dt>
+            <dd><span id="wave">0</span><small id="wave-total">of 10</small></dd>
+          </div>
+        </dl>
+      </header>
+
+      <div class="sidebar">
+        <section class="council panel" aria-labelledby="wave-heading">
+          <h2 id="wave-heading">The first wave gathers</h2>
+          <ul id="wave-preview" class="muster"></ul>
+          <div id="wave-notes" class="wave-notes"></div>
+          <button id="start-wave" class="button button--primary" type="button">
+            <span id="start-wave-label">Start wave 1</span><kbd>Space</kbd>
+          </button>
+          <div class="tempo">
+            <button id="pause" class="button button--quiet" type="button" aria-pressed="false">
+              <span id="pause-label">Pause</span><kbd>P</kbd>
+            </button>
+            <div class="speed" role="group" aria-label="Game speed">
+              <button type="button" data-speed="1" aria-pressed="true">1×</button>
+              <button type="button" data-speed="2" aria-pressed="false">2×</button>
+              <button type="button" data-speed="3" aria-pressed="false">3×</button>
+            </div>
+          </div>
+          <div class="council__footer">
+            <button id="sound" class="link-button" type="button" aria-pressed="true">Sound on <kbd>M</kbd></button>
+            <button id="open-menu" class="link-button" type="button">Menu <kbd>Esc</kbd></button>
+          </div>
+        </section>
+
+        <aside id="inspector" class="inspector panel" aria-live="polite" hidden></aside>
+      </div>
+
+      <aside id="boons" class="boons panel" aria-labelledby="boons-heading" hidden>
+        <h2 id="boons-heading">Boons</h2>
+        <ul id="boon-list"></ul>
+      </aside>
+
+      <div id="dock" class="dock">
+        <p id="toast" class="toast" role="status" aria-live="polite"></p>
+        <p id="help" class="help">
+          <span class="for-mouse">Right-drag or WASD to look around. Scroll to zoom.</span>
+          <span class="for-touch">Drag to look around, pinch to zoom. Tap a tower card, then tap the field twice to build.</span>
+        </p>
+        <div id="action-bar" class="action-bar" hidden>
+          <span id="action-info" class="action-bar__info"></span>
+          <p id="touch-hint" class="touch-hint" role="status" aria-live="polite" hidden></p>
+          <button id="cancel-action" class="action-bar__cancel" type="button">Cancel <kbd>Esc</kbd></button>
+        </div>
+        <div class="dock__bar">
+          <nav id="abilities" class="abilities" aria-label="Abilities"></nav>
+          <nav id="armory" class="armory" aria-label="Build a tower"></nav>
+        </div>
+      </div>
+      <p id="cursor-hint" class="cursor-hint" aria-hidden="true" hidden></p>
+
+      <div id="ending" class="ending" hidden>
+        <div id="ending-card" class="ending__card panel" role="dialog" aria-modal="true" aria-labelledby="ending-title" aria-describedby="ending-detail">
+          <h2 id="ending-title"></h2>
+          <p id="ending-detail" class="ending__detail"></p>
+          <div id="ending-rewards" class="rewards"></div>
+          <div id="ending-track"></div>
+          <details id="ending-report" class="report">
+            <summary>Battle report</summary>
+            <div id="ending-summary" class="summary"></div>
+          </details>
+          <div id="ending-actions" class="ending__actions">
+            <button id="ending-new-run" class="button button--primary" type="button">Start a new run</button>
+            <button id="ending-to-title" class="button button--quiet" type="button">Title screen</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="menu" class="ending menu" hidden>
+        <div id="menu-card" class="ending__card menu__card panel" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+          <div class="menu__main">
+            <h2 id="menu-title">Paused</h2>
+            <p id="menu-detail" class="menu__detail"></p>
+            <button id="menu-resume" class="button button--primary" type="button">Resume <kbd>Esc</kbd></button>
+            <div class="menu__settings" role="group" aria-label="Settings">
+              <button id="menu-sound" class="setting" type="button" aria-pressed="true">
+                <span class="setting__name">Sound</span><span class="setting__state" aria-hidden="true">On</span><kbd>M</kbd>
+              </button>
+              <button id="menu-shake" class="setting" type="button" aria-pressed="true">
+                <span class="setting__name">Screen shake</span><span class="setting__state" aria-hidden="true">On</span>
+              </button>
+              <p id="menu-shake-note" class="setting__note" hidden>Off while your device is set to reduce motion.</p>
+            </div>
+            <div class="menu__exits">
+              <button id="menu-quit" class="button button--quiet" type="button">Save and quit to title</button>
+              <button id="menu-abandon" class="button button--danger" type="button">Abandon this run</button>
+            </div>
+          </div>
+          <div class="menu__aside">
+            <div id="menu-boons" class="menu__boons" hidden></div>
+            <dl class="menu__keys menu__keys--touch">
+              <div><dt>Drag</dt><dd>Look around</dd></div>
+              <div><dt>Pinch</dt><dd>Zoom</dd></div>
+              <div><dt>Tap a card, then the field twice</dt><dd>Build</dd></div>
+              <div><dt>Tap a tower</dt><dd>Upgrade, aim or sell</dd></div>
+              <div><dt>Cancel</dt><dd>Stop building or aiming</dd></div>
+            </dl>
+            <dl class="menu__keys menu__keys--mouse">
+              <div><dt>1–4</dt><dd>Pick a tower</dd></div>
+              <div><dt>Q / E</dt><dd>Volley / Winter's Breath</dd></div>
+              <div><dt>Space</dt><dd>Start or call the next wave</dd></div>
+              <div><dt>P / F</dt><dd>Pause / change speed</dd></div>
+              <div><dt>Shift-click</dt><dd>Keep placing towers</dd></div>
+              <div><dt>Right-drag, WASD</dt><dd>Look around</dd></div>
+            </dl>
+          </div>
+        </div>
+      </div>
+
+      <div id="title" class="levels" hidden>
+        <div class="levels__inner">
+          <h1 class="levels__title">
+            <svg class="levels__crest" viewBox="3.4 1.4 25.2 29.2" aria-hidden="true">
+              <path d="M4 2h24v22l-12 6-12-6z" fill="#2f4580" stroke="#e2b33c" stroke-width="1.2" />
+              <path d="M16 7l2.5 6h6l-5 4 2 6-5.5-4-5.5 4 2-6-5-4h6z" fill="#e2b33c" />
+            </svg>
+            <span class="levels__name">Kingdoms <span>Under Siege</span></span>
+          </h1>
+          <p class="levels__lede">Hold the road through five battles. Lives you lose stay lost for the rest of the run. After each win, choose a new tower, an ability or a boon.</p>
+          <div id="run-summary" class="run-summary"></div>
+          <div class="title__actions">
+            <button id="continue-run" class="button button--primary" type="button">Continue run</button>
+            <button id="new-run" class="button button--quiet" type="button">Start a new run</button>
+          </div>
+          <p id="records" class="records"></p>
+          <p class="rotate-note"><svg class="icon" aria-hidden="true"><use href="#i-rotate"/></svg>Turn your phone sideways for the best view.</p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,83 @@
+# Kingdoms Under Siege
+
+A browser tower-defense game in TypeScript and Three.js. See `DESIGN_SPEC.md` for the design.
+
+**Play it:** https://duaneshaffer.github.io/kingdoms-under-siege/ (desktop, tablet or phone)
+
+## Run
+
+Requires Node.js 20.19+ or 22.12+.
+
+```bash
+npm install
+npm run dev      # play at the printed URL
+npm test         # simulation and balance tests
+npm run build    # type-check and production build into dist/
+```
+
+Pushing to `main` runs the tests, builds, and deploys `dist/` to GitHub Pages (`.github/workflows/pages.yml`).
+
+## Controls
+
+| Action | Input |
+| --- | --- |
+| Pick a tower to build | Click it in the bottom bar, or press its number |
+| Place it | Left-click open ground (hold Shift to keep placing) |
+| Cancel or deselect | Right-click or Esc |
+| Pause menu (resume, save and quit, abandon the run, sound) | Esc with nothing selected |
+| Inspect, upgrade, sell | Left-click a tower |
+| Start the next wave, or call it early | Space |
+| Volley (aim, then click) | Q |
+| Winter's Breath | E |
+| Pause / change speed | P / F, or the buttons in the wave panel |
+| Mute | M |
+| Look around | Right-drag, middle-drag, or WASD / arrow keys; scroll to zoom |
+
+On a phone or tablet:
+
+| Action | Touch |
+| --- | --- |
+| Build | Tap a tower card, tap the field to preview the spot, tap it again to build |
+| Volley | Tap the ability, tap the field to aim, tap inside the circle to fire |
+| Cancel | The Cancel button, or press and hold on the field |
+| Inspect, upgrade, sell | Tap a tower |
+| Look around | Drag with one finger; pinch to zoom |
+
+You can build and upgrade during a wave. Screen shake can be turned off in the pause menu. The game pauses itself if you switch away from the tab.
+
+## How it plays
+
+- **Runs.** A run is five battles in a row. You start with the Watchtower and the Bombard, no abilities, and 20 lives. Lives lost in one battle stay lost for the rest of the run; gold resets every battle. Losing a battle ends the run.
+- **Rewards.** After each win, pick one of three: a new tower (your first one each battle is free), a new ability, or a boon. Boons boost one tower, a whole category of towers (arrow, siege, frost, support) or the kingdom (gold, lives, ability recharge).
+- **Battlefields.** The run opens at Ashford Meadow (one road), then visits Twin Fords (two gates whose roads merge) and Riverbend (a road that crosses a river three times; nothing can be built on water), then two harder repeats. Every battle brings more enemies with more health. The next battlefield is shown when you choose a reward.
+- **Saving.** The run is saved in the browser between battles. "Save and quit" or closing the tab keeps it; continuing restarts the current battle from its first wave with the lives you had going in.
+- **Watchtower**: cheap single-target arrows. Branches into **Longbow** (range, heavy hits that get through armor) or **Rapid Fire**.
+- **Bombard**: slow shells that land where the enemy is going to be and hit everything in the blast. **Siege Shell** or **Scattershot**. Can't hit flyers.
+- **Frost Tower**: slows whatever it hits. **Deep Freeze** (stronger slows that eventually hit a whole area) or **Ice Shards** (damage).
+- **War Banner**: doesn't attack. Towers in its radius hit harder and faster. **War Drums** widens and strengthens the aura; **Tithe Hall** pays gold after every wave.
+- Each tower has two ranks per branch. Picking a branch closes the other one.
+- **Enemies**: goblins, wolves (fast packs), orcs, shamans (heal the enemies around them), harpies (fly straight at the castle, ignoring the road) and armored knights. Armor takes a flat amount off every hit, down to a floor of 20% of the hit.
+- **Calling a wave early** sends it while the last one is still on the road, for bonus gold that grows with how many enemies are still out. The gates that the next wave uses are marked with red chevrons.
+- **Abilities**: Volley rains arrows on a circle you pick; Winter's Breath slows everything on the field. Both recharge over time.
+- Each tower can target First, Last, Strong or Close. Selling refunds 70% of everything spent on the tower.
+- The end screen shows damage and kills per tower, lives lost per wave, and where the gold went.
+
+## Layout
+
+```
+src/
+  data/      towers, enemies, abilities, boons, levels, shared types
+  sim/       the game rules: no Three.js, runs headless, covered by tests
+  render/    Three.js scene and lighting, camera, world, models, entity views, effects
+  ui/        DOM HUD and the dev debug panel
+  audio.ts   synthesized sound effects (WebAudio, no asset files)
+  run.ts     run rules: battle order, threat, rewards (pure, tested)
+  runStore.ts saved run and records (localStorage)
+  main.ts    wires sim, rendering, HUD, audio and input together
+```
+
+The simulation owns all game state and steps at a fixed 60 Hz, independent of frame rate. It reports what happened as events (hits, kills, leaks and so on), and the renderer, HUD and audio react to those. Meshes only reflect the simulation; they never hold game state.
+
+`src/sim/balance.test.ts` plays every level with scripted strategies, then plays 16 whole runs per reward strategy (prefer new towers, prefer boons). A bot that never uses abilities should win roughly half its runs either way; the test fails if that drifts outside 4–12 of 16. Threat per battle is `THREAT_BY_BATTLE` in `src/run.ts`. Run it with `DEBUG_BALANCE=1` to see a per-wave log when you tune numbers.
+
+In dev builds, press the backtick key (`` ` ``) for a debug panel (gold, jump to a wave, invulnerable castle, kill everything, refresh abilities, 6× speed, win the battle, unlock every tower and ability). `window.kus` exposes the live game, stage and camera for poking at from the console.
