@@ -39,6 +39,9 @@ const GLYPHS = {
   rotate:
     '<path fill-rule="evenodd" d="M4.5 10a1.5 1.5 0 0 1 1.5-1.5h12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 16zM6.5 10.5v5h11v-5z"/><path d="M3.5 7.2A9 9 0 0 1 15 3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M14.2 1l4 2.6-4.1 2.3z"/>',
   hourglass: '<path d="M4 1.8h16v2.4H4zM4 19.8h16v2.4H4z"/><path d="M6.4 4.2h11.2L12.6 11.6h-1.2zM11.4 12.4h1.2l5 7.4H6.4z"/>',
+  pause: '<path d="M6 4h4.2v16H6zM13.8 4H18v16h-4.2z"/>',
+  play: '<path d="M7 3.5 20 12 7 20.5z"/>',
+  menu: '<path d="M3.5 5.5h17v2.4h-17zM3.5 10.8h17v2.4h-17zM3.5 16.1h17v2.4h-17z"/>',
 } as const;
 
 export type IconName = keyof typeof GLYPHS;

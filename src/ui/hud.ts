@@ -74,16 +74,45 @@ const CATEGORY_NAME: Record<TowerCategory, string> = { arrow: 'arrow towers', si
 
 const TRACK_STATUS: Record<string, string> = { done: 'held', lost: 'fallen', current: 'this battle', next: 'next' };
 
+const TARGET_ORDER = Object.keys(TARGET_LABELS) as TargetMode[];
+
+const SPEEDS = [1, 2, 3];
+
 const TOUCH_UI_CLASS = 'touch';
+const COMPACT_UI_CLASS = 'compact';
+const COACH_MS = 8400;
+const NOTE_MS = 7000;
+const INTRO_MS = 2400;
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const phoneScreen = window.matchMedia('(max-width: 720px), (max-height: 540px)');
+const tabletScreen = window.matchMedia('(max-width: 1180px)');
+
+function syncCompactUi(): void {
+  const root = document.documentElement;
+  root.classList.toggle(COMPACT_UI_CLASS, phoneScreen.matches || (tabletScreen.matches && root.classList.contains(TOUCH_UI_CLASS)));
+}
 
 function setTouchUi(on: boolean): void {
   document.documentElement.classList.toggle(TOUCH_UI_CLASS, on);
+  syncCompactUi();
+}
+
+function isTouchUi(): boolean {
+  return document.documentElement.classList.contains(TOUCH_UI_CLASS);
 }
 
 function tapOrClick(): string {
-  return document.documentElement.classList.contains(TOUCH_UI_CLASS) ? 'Tap' : 'Click';
+  return isTouchUi() ? 'Tap' : 'Click';
+}
+
+function focusEntry(control: HTMLElement, dialog: HTMLElement): void {
+  if (!isTouchUi()) {
+    control.focus({ preventScroll: true });
+    return;
+  }
+  dialog.tabIndex = -1;
+  dialog.focus({ preventScroll: true });
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -141,6 +170,11 @@ export class Hud {
   private readonly livesStat = byId('lives-stat');
   private readonly wave = byId('wave');
   private readonly waveTotal = byId('wave-total');
+  private readonly waveLeft = byId('wave-left');
+  private readonly pennant = document.querySelector<HTMLElement>('.pennant')!;
+  private readonly waveCall = byId('wave-call');
+  private readonly speedCycle = byId<HTMLButtonElement>('speed-cycle');
+  private readonly pauseToggle = byId<HTMLButtonElement>('pause-toggle');
   private readonly waveHeading = byId('wave-heading');
   private readonly wavePreview = byId('wave-preview');
   private readonly waveNotes = byId('wave-notes');
@@ -188,7 +222,9 @@ export class Hud {
   private readonly actionBar = byId('action-bar');
   private readonly actionInfo = byId('action-info');
   private readonly menuBoons = byId('menu-boons');
-  private readonly backdrop = [document.querySelector<HTMLElement>('.pennant')!, document.querySelector<HTMLElement>('.sidebar')!, this.boons, this.dock];
+  private readonly menuNotes = byId('menu-notes');
+  private readonly enemyNote = byId('enemy-note');
+  private readonly backdrop = [this.pennant, document.querySelector<HTMLElement>('.sidebar')!, this.boons, this.dock];
   private readonly forgeButtons = new Map<TowerKind, ForgeButton>();
   private readonly abilityButtons = new Map<AbilityKind, AbilityButton>();
   private costButtons: CostButton[] = [];
@@ -219,18 +255,29 @@ export class Hud {
   private inspectorChangedAt = 0;
   private sellArmedAt = 0;
   private sellDisarmTimer = 0;
+  private coaching = false;
+  private coachTimer = 0;
+  private coachStartedAt = 0;
+  private notedWave = -1;
+  private noteTimer = 0;
 
   constructor(actions: HudActions) {
     this.actions = actions;
     document.body.insertAdjacentHTML('afterbegin', ICON_SPRITE);
     setTouchUi(isTouchDevice() && !matchMedia('(hover: hover)').matches);
+    phoneScreen.addEventListener('change', syncCompactUi);
+    tabletScreen.addEventListener('change', syncCompactUi);
     window.addEventListener(
       'pointerdown',
       (e) => {
         if (e.pointerType === 'touch' || e.pointerType === 'mouse') setTouchUi(e.pointerType === 'touch');
+        if (this.coaching && performance.now() - this.coachStartedAt > INTRO_MS) this.endCoaching();
       },
       { capture: true, passive: true },
     );
+    this.speedCycle.addEventListener('click', () => actions.setSpeed(SPEEDS[(SPEEDS.indexOf(this.shownSpeed) + 1) % SPEEDS.length]));
+    this.pauseToggle.addEventListener('click', () => actions.togglePause());
+    byId('menu-toggle').addEventListener('click', () => actions.openMenu());
     byId('cancel-action').addEventListener('click', () => actions.cancel());
     this.startWave.addEventListener('click', () => actions.startWave());
     this.pause.addEventListener('click', () => actions.togglePause());
@@ -275,8 +322,11 @@ export class Hud {
     const abandon = byId('menu-abandon');
     abandon.textContent = 'Abandon this run';
     delete abandon.dataset.armed;
+    const notes = [...new Set([...(game.phase === 'wave' ? freshEnemies(game, game.wavesStarted - 1) : []), ...freshEnemies(game, game.wavesStarted)])];
+    this.menuNotes.hidden = notes.length === 0;
+    this.menuNotes.innerHTML = notes.length ? `<h3>New enemies</h3>${notes.map((k) => `<p>${token(k)}<span><strong>${ENEMIES[k].name}.</strong> ${ENEMY_NOTES[k]}</span></p>`).join('')}` : '';
     this.menuCard.scrollTop = 0;
-    byId('menu-resume').focus({ preventScroll: true });
+    focusEntry(byId('menu-resume'), this.menuCard);
   }
 
   private confirmAbandon(): void {
@@ -311,7 +361,22 @@ export class Hud {
     this.boonList.innerHTML = boonItems;
     this.menuBoons.innerHTML = `<h3>Boons</h3><ul>${boonItems}</ul>`;
     this.help.classList.toggle('is-retired', run.battle !== 0);
+    this.startCoaching(run.battle === 0 && run.status !== 'reward');
     if (run.status !== 'reward') this.playIntro(game, run);
+  }
+
+  private startCoaching(on: boolean): void {
+    window.clearTimeout(this.coachTimer);
+    this.coaching = on;
+    this.coachStartedAt = performance.now();
+    this.help.classList.toggle('is-coaching', on);
+    if (on) this.coachTimer = window.setTimeout(() => this.endCoaching(), COACH_MS);
+  }
+
+  private endCoaching(): void {
+    window.clearTimeout(this.coachTimer);
+    this.coaching = false;
+    this.help.classList.remove('is-coaching');
   }
 
   private resetCaches(game: Game): void {
@@ -324,6 +389,25 @@ export class Hud {
     this.costButtons = [];
     this.actionKind = undefined;
     this.actionCost = NaN;
+    this.notedWave = -1;
+    this.hideEnemyNote();
+  }
+
+  private syncEnemyNote(game: Game): void {
+    const index = game.phase === 'planning' ? game.wavesStarted : game.phase === 'wave' ? game.wavesStarted - 1 : -1;
+    if (index <= this.notedWave) return;
+    let kind: EnemyKind | undefined;
+    while (this.notedWave < index) kind ??= freshEnemies(game, ++this.notedWave)[0];
+    if (!kind) return;
+    this.enemyNote.innerHTML = `${token(kind)}<span><strong>New: ${ENEMIES[kind].name}.</strong> ${ENEMY_NOTES[kind]}</span>`;
+    this.enemyNote.hidden = false;
+    window.clearTimeout(this.noteTimer);
+    this.noteTimer = window.setTimeout(() => this.hideEnemyNote(), NOTE_MS);
+  }
+
+  private hideEnemyNote(): void {
+    window.clearTimeout(this.noteTimer);
+    this.enemyNote.hidden = true;
   }
 
   private playIntro(game: Game, run: RunState): void {
@@ -349,13 +433,14 @@ export class Hud {
     }
     this.app.classList.toggle('is-paused', state.paused && this.menu.hidden && this.ending.hidden && this.title.hidden && !game.over);
     if (game.wavesStarted >= 2) this.help.classList.add('is-retired');
+    if (this.coaching && game.towers.length) this.endCoaching();
     if (game.wavesStarted !== this.shownWave) {
       this.shownWave = game.wavesStarted;
       this.wave.textContent = String(game.wavesStarted);
     }
     if (game.totalWaves !== this.shownTotalWaves) {
       this.shownTotalWaves = game.totalWaves;
-      this.waveTotal.textContent = `of ${game.totalWaves}`;
+      this.waveTotal.innerHTML = `<span class="wave-of">of </span><span class="wave-slash">/</span>${game.totalWaves}`;
     }
     this.updateCouncil(game, state);
     this.updateArmory(game, state);
@@ -479,7 +564,9 @@ export class Hud {
     this.endingReport.hidden = game.wavesStarted === 0;
     this.endingActions.hidden = run.status === 'reward';
     this.endingCard.scrollTop = 0;
-    (this.endingRewards.querySelector<HTMLButtonElement>('button') ?? byId('ending-new-run')).focus({ preventScroll: true });
+    const firstReward = this.endingRewards.querySelector<HTMLButtonElement>('button');
+    if (firstReward) focusEntry(firstReward, this.endingCard);
+    else byId('ending-new-run').focus({ preventScroll: true });
   }
 
   hideEnding(): void {
@@ -534,10 +621,16 @@ export class Hud {
       this.shownPaused = state.paused;
       this.pauseLabel.textContent = state.paused ? 'Resume' : 'Pause';
       this.pause.setAttribute('aria-pressed', String(state.paused));
+      this.pauseToggle.setAttribute('aria-pressed', String(state.paused));
+      this.pauseToggle.setAttribute('aria-label', state.paused ? 'Resume' : 'Pause');
+      this.pauseToggle.innerHTML = icon(state.paused ? 'play' : 'pause');
     }
     if (state.speed !== this.shownSpeed) {
       this.shownSpeed = state.speed;
       for (const b of this.speedButtons) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === state.speed));
+      this.speedCycle.textContent = `${state.speed}×`;
+      this.speedCycle.setAttribute('aria-label', `Game speed ${state.speed}×`);
+      this.speedCycle.classList.toggle('is-fast', state.speed > 1);
     }
     if (state.muted !== this.shownMuted) {
       this.shownMuted = state.muted;
@@ -565,7 +658,9 @@ export class Hud {
     const nextNumber = game.wavesStarted + 1;
     const active = game.activeWaves;
     let heading: string;
-    if (game.phase === 'wave' && active.length) {
+    const fighting = game.phase === 'wave' && active.length > 0;
+    this.waveLeft.textContent = fighting ? `${game.outstandingEnemies} left` : '';
+    if (fighting) {
       const label = active.length === 1 ? `Wave ${active[0]}` : `Waves ${active[0]} to ${active[active.length - 1]}`;
       heading = `${label}: ${game.outstandingEnemies} ${game.outstandingEnemies === 1 ? 'enemy' : 'enemies'} left`;
     } else if (game.wavesStarted === 0) {
@@ -581,24 +676,28 @@ export class Hud {
       ? summarizeWave(next.map((g) => ({ kind: g.enemy, count: g.count })))
           .map(({ kind, count }) => {
             const name = ENEMIES[kind].name;
-            return `<li>${token(kind)}<span><strong>${count}</strong> ${count === 1 ? name : plural(name)}</span></li>`;
+            return `<li>${token(kind)}<span><strong>${count}</strong><span class="muster__name"> ${count === 1 ? name : plural(name)}</span></span></li>`;
           })
           .join('')
       : '';
-    const previewLabel = game.phase === 'wave' && next ? `<li class="muster__next">Next up:</li>` : '';
+    const previewLabel = game.phase === 'wave' && next ? `<li class="muster__next"><span>Next<span class="muster__up"> up:</span></span></li>` : '';
     this.setHtml('wave-preview', this.wavePreview, previewLabel + preview);
     this.setHtml('wave-notes', this.waveNotes, next ? renderNewEnemyNotes(game) : '');
+    this.syncEnemyNote(game);
 
     this.startWave.disabled = !game.canStartWave;
+    this.waveCall.classList.toggle('is-idle', !game.canStartWave);
     this.startWave.classList.toggle('button--early', game.phase === 'wave' && !!next);
     let label: string;
     if (!next) label = game.over ? 'Battle over' : 'Last wave on the road';
-    else if (game.phase === 'wave') label = `Call wave ${nextNumber} early, +${game.earlyCallBonus}g`;
+    else if (game.phase === 'wave')
+      label = `<span class="call__long">Call wave ${nextNumber} early, +${game.earlyCallBonus}g</span><span class="call__short">Wave ${nextNumber} early <span class="call__bonus">+${game.earlyCallBonus}g</span></span>`;
     else label = `Start wave ${nextNumber}`;
-    this.startWaveLabel.textContent = label;
+    this.startWaveLabel.innerHTML = label;
   }
 
   private buildArmory(game: Game): void {
+    this.app.style.setProperty('--tiles', String(game.loadout.towers.length));
     this.armory.replaceChildren();
     this.forgeButtons.clear();
     game.loadout.towers.forEach((kind, i) => {
@@ -716,6 +815,7 @@ export class Hud {
     if (this.inspector.hidden !== !tower) {
       this.inspector.hidden = !tower;
       this.dock.classList.toggle('is-inspecting', !!tower);
+      this.app.classList.toggle('is-inspecting', !!tower);
     }
     if (!tower) {
       this.inspected = null;
@@ -760,6 +860,7 @@ export class Hud {
     this.actionCost = cost;
     this.actionBar.hidden = kind === null;
     this.dock.classList.toggle('is-acting', kind !== null);
+    this.app.classList.toggle('is-acting', kind !== null);
     if (state.buildKind) {
       const spec = TOWERS[state.buildKind];
       this.setHtml('action-info', this.actionInfo, renderActionInfo(state.buildKind, spec.name, spec.description, cost));
@@ -773,13 +874,13 @@ export class Hud {
     const now = performance.now();
     if (!this.sellArmedAt) {
       this.sellArmedAt = now;
-      button.dataset.label ??= button.textContent ?? '';
-      button.textContent = `${tapOrClick()} again to ${button.dataset.label.toLowerCase()}`;
+      const label = button.innerHTML;
+      button.innerHTML = `<span class="sell__long">${tapOrClick()} again to ${button.dataset.confirm}</span><span class="sell__short">${tapOrClick()} to confirm</span>`;
       button.classList.add('is-armed');
       window.clearTimeout(this.sellDisarmTimer);
       this.sellDisarmTimer = window.setTimeout(() => {
         this.sellArmedAt = 0;
-        button.textContent = button.dataset.label ?? '';
+        button.innerHTML = label;
         button.classList.remove('is-armed');
       }, SELL_CONFIRM_WINDOW_MS);
       return;
@@ -793,7 +894,8 @@ export class Hud {
   private onInspectorClick(e: MouseEvent): void {
     const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
     if (!target || (target as HTMLButtonElement).disabled) return;
-    if (performance.now() - this.inspectorChangedAt < LAYOUT_SETTLE_MS && target.dataset.action !== 'close') return;
+    const keepsPlace = target.dataset.action === 'close' || target.classList.contains('target-cycle');
+    if (performance.now() - this.inspectorChangedAt < LAYOUT_SETTLE_MS && !keepsPlace) return;
     switch (target.dataset.action) {
       case 'upgrade':
         this.actions.upgrade(Number(target.dataset.branch));
@@ -898,11 +1000,15 @@ function describeSavedRun(run: RunState): string {
   return `Your run is at ${battle} with ${countLives(run.lives)}. Continuing restarts that battle from its first wave.`;
 }
 
-function renderNewEnemyNotes(game: Game): string {
-  const index = game.wavesStarted;
+function freshEnemies(game: Game, index: number): EnemyKind[] {
+  const wave = game.waves[index];
+  if (!wave) return [];
   const seen = new Set<EnemyKind>(game.waves.slice(0, index).flatMap((w) => w.map((g) => g.enemy)));
-  const fresh = [...new Set(game.waves[index].map((g) => g.enemy))].filter((k) => !seen.has(k) && ENEMY_NOTES[k]);
-  return fresh.map((k) => `<p>${token(k)}<span><strong>New: ${ENEMIES[k].name}.</strong> ${ENEMY_NOTES[k]}</span></p>`).join('');
+  return [...new Set(wave.map((g) => g.enemy))].filter((k) => !seen.has(k) && ENEMY_NOTES[k]);
+}
+
+function renderNewEnemyNotes(game: Game): string {
+  return freshEnemies(game, game.wavesStarted).map((k) => `<p>${token(k)}<span><strong>New: ${ENEMIES[k].name}.</strong> ${ENEMY_NOTES[k]}</span></p>`).join('');
 }
 
 function renderInspector(game: Game, tower: Tower): string {
@@ -917,10 +1023,13 @@ function renderInspector(game: Game, tower: Tower): string {
     .map(({ b, tier }) => {
       const name = spec.branches[b].name + (tower.tier > 0 ? ` ${roman(tower.tier + 1)}` : '');
       const cost = game.upgradeCostOf(tower.kind, tier);
+      const next = game.statsFor(tower.kind, tier.stats);
       return `<button type="button" class="upgrade" data-action="upgrade" data-branch="${b}" data-cost="${cost}">
         <span class="upgrade__name">${name}</span><span class="upgrade__cost">${cost}g</span>
         <span class="upgrade__desc">${tier.description}</span>
-        <span class="upgrade__delta">${describeChange(tower.stats, game.statsFor(tower.kind, tier.stats))}</span>
+        <span class="upgrade__delta">${describeChange(tower.stats, next)}</span>
+        <span class="upgrade__short">${briefChange(tower.stats, next)}</span>
+        ${tower.branch === null ? '<span class="upgrade__note">The other path closes for good.</span>' : ''}
       </button>`;
     });
 
@@ -931,12 +1040,15 @@ function renderInspector(game: Game, tower: Tower): string {
 
   const targeting = isSupport
     ? ''
-    : `<p class="section-label">Targets</p><div class="targeting" role="group" aria-label="Targeting">${(Object.keys(TARGET_LABELS) as TargetMode[])
-        .map(
-          (mode) =>
-            `<button type="button" data-action="target" data-mode="${mode}" aria-pressed="${tower.targetMode === mode}" title="${TARGET_HINTS[mode]}">${TARGET_LABELS[mode]}</button>`,
-        )
-        .join('')}</div><p class="target-hint">${TARGET_HINTS[tower.targetMode]}.</p>`;
+    : `<p class="section-label">Targets</p><div class="targeting" role="group" aria-label="Targeting">${TARGET_ORDER.map(
+        (mode) =>
+          `<button type="button" data-action="target" data-mode="${mode}" aria-pressed="${tower.targetMode === mode}" title="${TARGET_HINTS[mode]}">${TARGET_LABELS[mode]}</button>`,
+      ).join('')}</div><p class="target-hint">${TARGET_HINTS[tower.targetMode]}.</p>`;
+
+  const nextMode = TARGET_ORDER[(TARGET_ORDER.indexOf(tower.targetMode) + 1) % TARGET_ORDER.length];
+  const targetCycle = isSupport
+    ? ''
+    : `<button type="button" class="target-cycle" data-action="target" data-mode="${nextMode}" aria-label="Targets ${TARGET_LABELS[tower.targetMode]}: ${TARGET_HINTS[tower.targetMode].toLowerCase()}. Switch to ${TARGET_LABELS[nextMode]}">Target <strong>${TARGET_LABELS[tower.targetMode]}</strong></button>`;
 
   const boost =
     tower.buff.damage || tower.buff.rate
@@ -949,16 +1061,59 @@ function renderInspector(game: Game, tower: Tower): string {
       : '';
 
   return `
-    <header>
+    <header${rank ? ' class="is-ranked"' : ''}>
       <h2>${spec.name}</h2>
       ${rank ? `<p class="rank">${rank}</p>` : ''}
       <button type="button" class="close" data-action="close" aria-label="Close">×</button>
     </header>
     <dl class="stats">${statRows(tower.stats)}</dl>
+    <div class="brief"><p class="brief__stats">${statLine(tower.stats)}</p>${targetCycle}</div>
     ${boost}
     ${targeting}
     ${upgradeSection}
-    <button type="button" class="button button--danger inspector__sell" data-action="sell">Sell for ${game.sellValue(tower)}g</button>`;
+    ${renderSellButton(game.sellValue(tower))}`;
+}
+
+function renderSellButton(refund: number): string {
+  const label = refund
+    ? `<span>Sell<span class="sell__for"> for</span> ${refund}g</span>`
+    : `<span class="sell__long">Sell for 0g</span><span class="sell__short">Remove</span>`;
+  return `<button type="button" class="button button--danger inspector__sell" data-action="sell" data-confirm="sell for ${refund}g">${label}</button>`;
+}
+
+function statLine(stats: TowerStats): string {
+  const parts: string[] = [];
+  if (stats.aura) {
+    parts.push(`+${Math.round(stats.aura.damage * 100)}% damage`);
+    if (stats.aura.rate) parts.push(`+${Math.round(stats.aura.rate * 100)}% rate`);
+    parts.push(`${stats.range.toFixed(1)} radius`);
+    if (stats.income) parts.push(`${stats.income}g a wave`);
+    return joinUnbroken(parts);
+  }
+  parts.push(`${stats.damage} dmg`, `${(1 / stats.cooldown).toFixed(1)}/s`, `${stats.range.toFixed(1)} range`);
+  if (stats.splashRadius) parts.push(`${stats.splashRadius.toFixed(1)} blast`);
+  if (stats.slow) parts.push(`slows ${Math.round((1 - stats.slow.factor) * 100)}%`);
+  parts.push(stats.groundOnly ? 'ground only' : 'hits flyers');
+  return joinUnbroken(parts);
+}
+
+function briefChange(from: TowerStats, to: TowerStats): string {
+  const parts: string[] = [];
+  const signed = (n: number, digits = 0) => `${n > 0 ? '+' : '−'}${Math.abs(n).toFixed(digits)}`;
+  if (from.aura && to.aura) {
+    if (to.aura.damage !== from.aura.damage) parts.push(`${signed(Math.round((to.aura.damage - from.aura.damage) * 100))}% dmg`);
+    if (to.aura.rate !== from.aura.rate) parts.push(`${signed(Math.round((to.aura.rate - from.aura.rate) * 100))}% rate`);
+    if ((to.income ?? 0) !== (from.income ?? 0)) parts.push(`${to.income}g a wave`);
+    if (!parts.length && to.range !== from.range) parts.push(`${signed(to.range - from.range, 1)} radius`);
+    return joinUnbroken(parts);
+  }
+  if (Math.abs(to.damage - from.damage) > 1) parts.push(`${signed(to.damage - from.damage)} dmg`);
+  const rate = 1 / to.cooldown - 1 / from.cooldown;
+  if (Math.abs(rate) > 0.05) parts.push(`${signed(rate, 1)}/s`);
+  if (to.slow && from.slow && to.slow.factor !== from.slow.factor) parts.push(`${signed(Math.round((from.slow.factor - to.slow.factor) * 100))}% slow`);
+  if ((to.splashRadius ?? 0) !== (from.splashRadius ?? 0)) parts.push(from.splashRadius ? 'wider blast' : 'adds blast');
+  if (to.range !== from.range) parts.push(`${signed(to.range - from.range, 1)} range`);
+  return joinUnbroken(parts.slice(0, 3));
 }
 
 function statRows(stats: TowerStats): string {
@@ -1081,4 +1236,8 @@ function plural(name: string): string {
 
 function roman(n: number): string {
   return ['', 'I', 'II', 'III', 'IV', 'V'][n] ?? String(n);
+}
+
+function joinUnbroken(parts: string[]): string {
+  return parts.map((part) => part.replaceAll(' ', ' ')).join(' · ');
 }

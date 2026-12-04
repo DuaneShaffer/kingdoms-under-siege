@@ -2413,358 +2413,6 @@ button:disabled {
 /* Phones: portrait first, landscape overrides below */
 
 @media (max-width: 720px), (max-height: 540px) {
-  .pennant {
-    top: 0;
-    left: calc(var(--safe-l) + 8px);
-    right: calc(var(--safe-r) + 8px);
-    width: auto;
-    height: calc(var(--safe-t) + var(--bar-h));
-    padding: calc(var(--safe-t) + 4px) 30px 7px 14px;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-content: center;
-    align-items: center;
-    column-gap: 14px;
-    clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 50%, 100% 100%, 0 100%);
-  }
-  .pennant::before {
-    inset: 0 3px 3px;
-    background: linear-gradient(90deg, var(--lapis), var(--woad) 70%);
-    clip-path: polygon(0 0, 100% 0, calc(100% - 13px) 50%, 100% 100%, 0 100%);
-  }
-  .pennant__title {
-    grid-column: 1;
-    margin: 0;
-    font-size: var(--step-1);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .pennant__run {
-    grid-column: 1;
-    margin: 0;
-    font-size: 0.6875rem;
-    line-height: 1.2;
-    white-space: nowrap;
-  }
-  .pennant__stats {
-    grid-column: 2;
-    grid-row: 1 / span 2;
-    display: flex;
-    gap: 14px;
-  }
-  .stat,
-  .stat--gold,
-  .stat--lives {
-    flex-direction: row;
-    align-items: center;
-    gap: 5px;
-  }
-  .stat dt {
-    font-size: 1rem;
-  }
-  .stat dt .icon {
-    display: block;
-  }
-  .stat--wave {
-    margin-top: 0;
-  }
-  .stat__label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .stat dd {
-    font-size: 1.375rem;
-  }
-  .stat--wave small {
-    font-size: 0.75rem;
-    margin-left: 3px;
-  }
-
-  .sidebar {
-    top: calc(var(--safe-t) + var(--bar-h) + 6px);
-    left: calc(var(--safe-l) + 8px);
-    right: calc(var(--safe-r) + 8px);
-    width: auto;
-    max-height: none;
-    overflow: visible;
-  }
-  .council {
-    padding: 10px 12px;
-    display: grid;
-    grid-template-columns: auto 1fr;
-    align-items: center;
-    gap: 6px 8px;
-  }
-  .council > :not(.tempo, .council__footer) {
-    grid-column: 1 / -1;
-  }
-  .council h2 {
-    font-size: var(--step-0);
-  }
-  .muster {
-    margin: 0;
-    gap: 2px 12px;
-    font-size: var(--step--1);
-  }
-  .muster__next {
-    margin-bottom: 0;
-  }
-  .wave-notes {
-    margin: 0;
-    padding: 5px 8px;
-  }
-  .council kbd,
-  #sound {
-    display: none;
-  }
-  #start-wave {
-    justify-content: center;
-    min-height: 44px;
-    padding: 8px 12px;
-    font-size: var(--step-0);
-  }
-  .tempo {
-    margin: 0;
-    gap: 6px;
-  }
-  .tempo .button {
-    min-height: 44px;
-    padding: 6px 10px;
-    justify-content: center;
-  }
-  .speed button {
-    min-width: 44px;
-    padding: 0 8px;
-  }
-  .council__footer {
-    margin: 0;
-    justify-content: flex-end;
-  }
-  #open-menu {
-    min-height: 44px;
-    padding: 0 12px;
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    color: var(--argent);
-    font-size: var(--step-0);
-  }
-
-  .inspector {
-    position: fixed;
-    left: calc(var(--safe-l) + 8px);
-    right: calc(var(--safe-r) + 8px);
-    bottom: calc(var(--safe-b) + var(--dock-h) + 12px);
-    max-height: min(60%, calc(100% - var(--safe-t) - var(--safe-b) - var(--bar-h) - var(--dock-h) - 40px));
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 0 14px 14px;
-  }
-  .inspector:not([hidden]) {
-    animation-name: sheet-in;
-  }
-  .inspector header {
-    position: sticky;
-    top: 4px;
-    z-index: 1;
-    align-items: center;
-    margin: 4px -10px 0;
-    padding: 6px 10px 4px;
-    background: var(--woad);
-  }
-  .inspector h2 {
-    font-size: var(--step-1);
-  }
-  .inspector .stats {
-    grid-template-columns: auto 1fr auto 1fr;
-    gap: 2px 12px;
-    margin: 8px 0 10px;
-    font-size: var(--step--1);
-  }
-  .upgrades {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    margin-bottom: 10px;
-  }
-  .upgrades--choice {
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    column-gap: 8px;
-  }
-  .upgrades__or {
-    align-self: center;
-  }
-
-  .boons {
-    display: none;
-  }
-  .menu__boons {
-    display: block;
-  }
-
-  .dock {
-    left: calc(var(--safe-l) + 8px);
-    right: calc(var(--safe-r) + 8px);
-    bottom: calc(var(--safe-b) + 6px);
-    gap: 6px;
-  }
-  .dock__bar {
-    gap: 8px;
-  }
-  .toast {
-    bottom: calc(100% + 8px);
-    width: max-content;
-    max-width: 100%;
-    padding: 8px 14px;
-    white-space: normal;
-    text-align: center;
-  }
-  .help,
-  .action-bar {
-    max-width: min(520px, 100%);
-  }
-  .help {
-    padding: 5px 12px;
-  }
-  .dock.is-inspecting .help {
-    display: none;
-  }
-  .action-bar {
-    padding: 4px 4px 4px 12px;
-  }
-
-  .abilities {
-    position: static;
-    flex: none;
-    flex-direction: row;
-    gap: 8px;
-    width: auto;
-    padding-top: 8px;
-  }
-  .ability {
-    width: 52px;
-    height: 52px;
-    padding: 0;
-    border-radius: 50%;
-    display: grid;
-    grid-template-columns: none;
-    place-items: center;
-    overflow: visible;
-  }
-  .ability::after {
-    display: none;
-  }
-  .ability.just-ready {
-    animation: forge-fresh 700ms ease-out;
-  }
-  .ability__fill {
-    inset: -1px;
-    height: auto;
-    border-radius: 50%;
-    transform: none !important;
-    background: conic-gradient(var(--mist) calc(var(--charge, 1) * 1turn), var(--line-faint) 0);
-    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
-    mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
-  }
-  .ability__name {
-    grid-area: 1 / 1;
-  }
-  .ability__name .icon {
-    width: 24px;
-    height: 24px;
-  }
-  .ability:not(.is-ready) .ability__name {
-    translate: 0 -5px;
-  }
-  .ability__label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .ability__time {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 8px;
-    text-align: center;
-    font-size: 0.625rem;
-    line-height: 1;
-    color: var(--argent);
-  }
-  .ability.is-ready .ability__time {
-    display: none;
-  }
-  .ability kbd {
-    position: absolute;
-    top: -6px;
-    right: -6px;
-    min-width: 0;
-    padding: 2px 4px 1px;
-    font-size: 0.625rem;
-    background: var(--woad-deep);
-  }
-  .ability[aria-pressed='true'] {
-    background: var(--lapis);
-    box-shadow: 0 0 0 3px var(--or);
-  }
-
-  .armory {
-    min-width: 0;
-    gap: 6px;
-    padding: 10px 2px 2px;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scroll-snap-type: x proximity;
-    scrollbar-width: none;
-  }
-  .armory::-webkit-scrollbar {
-    display: none;
-  }
-  .forge {
-    flex: none;
-    width: 66px;
-    height: 62px;
-    padding: 6px 4px 5px;
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    align-content: center;
-    gap: 1px;
-    text-align: center;
-    scroll-snap-align: start;
-  }
-  .forge__icon {
-    grid-row: auto;
-    width: 24px;
-    height: 24px;
-  }
-  .forge__name {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: var(--body);
-    font-size: 0.6875rem;
-    line-height: 1.15;
-  }
-  .forge__cost {
-    font-size: var(--step--1);
-    line-height: 1.1;
-  }
-  .forge kbd {
-    top: -8px;
-    left: 50%;
-    translate: -50% 0;
-    min-width: 0;
-    padding: 2px 4px 1px;
-    font-size: 0.625rem;
-  }
-
-  #app.is-paused::after {
-    top: 42%;
-  }
   .wave-banner {
     top: 30%;
     padding: 8px 36px;
@@ -2878,60 +2526,6 @@ button:disabled {
 }
 
 @media (max-height: 540px) and (orientation: landscape) {
-  .pennant {
-    right: auto;
-    max-width: calc(100% - var(--safe-l) - var(--safe-r) - var(--council-w) - 32px);
-    grid-template-columns: minmax(0, auto) auto;
-  }
-  .sidebar {
-    top: calc(var(--safe-t) + 6px);
-    left: auto;
-    width: var(--council-w);
-    max-height: calc(100% - var(--safe-t) - var(--safe-b) - var(--dock-h) - 24px);
-    overflow-y: auto;
-  }
-  .inspector {
-    top: calc(var(--safe-t) + var(--bar-h) + 8px);
-    right: auto;
-    width: min(320px, calc(100% - var(--safe-l) - var(--safe-r) - var(--council-w) - 32px));
-    max-height: none;
-  }
-  .inspector:not([hidden]) {
-    animation-name: sheet-in-left;
-  }
-  .inspector .stats {
-    grid-template-columns: auto 1fr;
-  }
-  .upgrades {
-    grid-template-columns: 1fr;
-  }
-  .action-bar__desc {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .dock {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: end;
-    gap: 0 10px;
-  }
-  .help {
-    grid-column: 1 / -1;
-    justify-self: start;
-    margin-bottom: 6px;
-  }
-  .dock__bar {
-    grid-area: 2 / 1;
-  }
-  .action-bar {
-    grid-area: 2 / 2;
-    justify-self: start;
-    max-width: min(440px, 100%);
-    margin-bottom: 2px;
-  }
-
   .rewards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     border-bottom: 1px solid var(--line);
@@ -3027,6 +2621,919 @@ button:disabled {
   }
 }
 
+/* Compact HUD: phones, and tablets in touch mode. hud.ts sets .compact on <html>. */
+
+.pennant__tools,
+.stat__left,
+.wave-slash,
+.call__short,
+.brief,
+.upgrade__short,
+.upgrade__note,
+.sell__short,
+.enemy-note,
+.menu__notes {
+  display: none;
+}
+
+.call {
+  display: contents;
+}
+
+.compact {
+  --top-h: 52px;
+  --edge: 12px;
+  --inspector-w: 380px;
+  --glass: rgba(21, 30, 56, 0.84);
+}
+
+.touch .ending__card:focus-visible {
+  outline: none;
+}
+
+.compact :is(.stat__label, .council > h2, .upgrade__note) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.compact .pennant {
+  top: 0;
+  left: 0;
+  right: 0;
+  width: auto;
+  height: calc(var(--safe-t) + var(--top-h));
+  padding: var(--safe-t) var(--safe-r) 0 calc(var(--safe-l) + var(--edge));
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--glass);
+  border-bottom: 1px solid var(--or-soft);
+  clip-path: none;
+  filter: none;
+}
+
+.compact .pennant::before {
+  display: none;
+}
+
+.compact .pennant__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--step-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact .pennant__run {
+  flex: none;
+  margin: 0;
+  font-size: var(--step--1);
+  color: var(--mist);
+  white-space: nowrap;
+}
+
+.compact .pennant__stats {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.compact .stat,
+.compact .stat--gold,
+.compact .stat--lives {
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+}
+
+.compact .stat--wave {
+  margin-top: 0;
+}
+
+.compact .stat dt {
+  font-size: 0.9375rem;
+}
+
+.compact .stat dt .icon {
+  display: block;
+}
+
+.compact .stat dd,
+.compact .stat--wave dd {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.compact .stat--wave small {
+  margin-left: 1px;
+  font-family: var(--display);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.compact .wave-of {
+  display: none;
+}
+
+.compact .wave-slash {
+  display: inline;
+}
+
+.compact .stat__left:not(:empty) {
+  display: inline;
+  margin-left: 7px;
+  font-family: var(--body);
+  font-size: var(--step--1);
+  font-weight: 500;
+  color: var(--mist);
+  white-space: nowrap;
+}
+
+.compact .pennant__tools {
+  flex: none;
+  align-self: stretch;
+  margin-left: auto;
+  display: flex;
+  border-left: 1px solid var(--line-faint);
+}
+
+.compact .tool {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--argent);
+  font-family: var(--display);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  font-variant-numeric: lining-nums;
+}
+
+.compact .tool .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.compact .tool.is-fast,
+.compact .tool[aria-pressed='true'] {
+  color: var(--or);
+}
+
+.compact .tool:active {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.compact .tool:focus-visible {
+  outline-offset: -3px;
+}
+
+.compact #app.is-paused::after {
+  top: calc(var(--safe-t) + var(--top-h) + 10px);
+  padding: 4px 14px;
+  font-size: var(--step-0);
+  background: var(--glass);
+}
+
+.compact .sidebar {
+  position: static;
+  width: auto;
+  max-height: none;
+  overflow: visible;
+}
+
+.compact .council {
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+
+.compact :is(.tempo, .council__footer, .wave-notes, .boons) {
+  display: none;
+}
+
+.compact .menu__boons {
+  display: block;
+}
+
+.compact .call {
+  position: fixed;
+  right: calc(var(--safe-r) + var(--edge));
+  bottom: calc(var(--safe-b) + var(--edge));
+  max-width: 46%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.compact .call.is-idle,
+.compact #app.is-inspecting .call {
+  display: none;
+}
+
+.compact .muster {
+  margin: 0;
+  padding: 3px 8px;
+  gap: 2px 12px;
+  justify-content: flex-end;
+  font-size: var(--step--1);
+  background: var(--glass);
+  border: 1px solid var(--line-faint);
+  border-radius: 3px;
+}
+
+.compact .muster:empty,
+.compact .muster__up {
+  display: none;
+}
+
+.compact .muster__next {
+  flex-basis: auto;
+  margin: 0;
+}
+
+.compact .muster li {
+  gap: 5px;
+}
+
+.compact #start-wave {
+  width: auto;
+  min-height: 48px;
+  padding: 6px 20px;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.15;
+}
+
+.compact #start-wave.button--early {
+  background: var(--glass);
+}
+
+.compact .call__long {
+  display: none;
+}
+
+.compact .call__short {
+  display: inline;
+}
+
+.compact .call__bonus {
+  white-space: nowrap;
+}
+
+.compact .dock {
+  left: calc(var(--safe-l) + var(--edge));
+  right: calc(var(--safe-r) + var(--edge));
+  bottom: calc(var(--safe-b) + var(--edge));
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.compact .dock__bar {
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.compact .dock.is-acting .dock__bar {
+  display: none;
+}
+
+.compact .toast {
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: 100%;
+  padding: 8px 14px;
+  white-space: normal;
+  text-align: center;
+  box-shadow: none;
+}
+
+.compact .help {
+  display: none;
+}
+
+.compact .help.is-coaching {
+  display: block;
+  position: static;
+  width: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  background: var(--glass);
+  border: 1px solid var(--line-faint);
+  color: var(--argent);
+  font-size: var(--step--1);
+  animation: hint-in 300ms ease-out 2s backwards;
+}
+
+.compact .enemy-note:not([hidden]) {
+  position: fixed;
+  top: calc(var(--safe-t) + var(--top-h) + var(--edge));
+  left: calc(var(--safe-l) + var(--edge));
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  max-width: min(calc(100% - var(--safe-l) - var(--safe-r) - 2 * var(--edge)), 440px);
+  margin: 0;
+  padding: 6px 12px;
+  background: var(--glass);
+  border: 1px solid var(--line-faint);
+  color: var(--argent);
+  font-size: var(--step--1);
+  line-height: 1.35;
+  animation: hint-in 300ms ease-out;
+}
+
+.compact #app.is-paused .enemy-note {
+  top: calc(var(--safe-t) + var(--top-h) + 52px);
+}
+
+.compact .enemy-note strong {
+  color: var(--gules-text);
+}
+
+.compact .enemy-note .token {
+  flex: none;
+  margin-top: 1px;
+}
+
+.compact .menu__notes:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-faint);
+  font-size: var(--step--1);
+  color: var(--mist);
+  text-align: left;
+}
+
+.compact .menu__notes h3 {
+  font-size: var(--step-0);
+  color: var(--or);
+}
+
+.compact .menu__notes p {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.compact .menu__notes strong {
+  color: var(--argent);
+}
+
+.compact .dock:is(.is-inspecting, .is-acting) :is(.help, .enemy-note) {
+  display: none;
+}
+
+.compact .action-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'info cancel'
+    'hint cancel';
+  align-items: center;
+  column-gap: 12px;
+  width: min(460px, 100%);
+  max-width: none;
+  padding: 4px 4px 4px 12px;
+  background: var(--glass);
+  box-shadow: none;
+}
+
+.compact .action-bar__info,
+.compact .action-bar.has-hint .action-bar__info {
+  grid-area: info;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.compact .action-bar__icon {
+  width: 18px;
+  height: 18px;
+}
+
+.compact .action-bar__name {
+  font-size: var(--step-0);
+  white-space: nowrap;
+}
+
+.compact .action-bar__cost {
+  margin-left: 6px;
+  font-size: var(--step--1);
+}
+
+.compact .action-bar__desc {
+  display: none;
+}
+
+.compact .touch-hint {
+  grid-area: hint;
+  font-size: var(--step--1);
+  font-weight: 500;
+  color: var(--mist);
+}
+
+.compact .action-bar__cancel {
+  grid-area: cancel;
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--argent);
+}
+
+.compact .action-bar__cancel:active {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.compact .armory {
+  min-width: 0;
+  gap: 8px;
+}
+
+.compact .forge {
+  width: 118px;
+  height: 56px;
+  padding: 6px 10px;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  align-content: center;
+  gap: 0 9px;
+  background: var(--glass);
+  box-shadow: none;
+}
+
+.compact .forge[aria-pressed='true'] {
+  background: var(--lapis);
+  box-shadow: inset 0 -3px 0 var(--or);
+}
+
+.compact .forge__icon {
+  grid-row: span 2;
+  width: 24px;
+  height: 24px;
+}
+
+.compact .forge__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--body);
+  font-size: var(--step--1);
+  line-height: 1.2;
+}
+
+.compact .forge__cost {
+  font-size: var(--step--1);
+  line-height: 1.2;
+}
+
+.compact .forge__desc {
+  display: none;
+}
+
+.compact .abilities:empty {
+  display: none;
+}
+
+.compact .abilities {
+  position: static;
+  flex: none;
+  flex-direction: row;
+  gap: 10px;
+  width: auto;
+}
+
+.compact .ability {
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  grid-template-columns: none;
+  place-items: center;
+  overflow: visible;
+  background: var(--glass);
+  box-shadow: none;
+}
+
+.compact .ability::after {
+  display: none;
+}
+
+.compact .ability.just-ready {
+  animation: forge-fresh 700ms ease-out;
+}
+
+.compact .ability__fill {
+  inset: -1px;
+  height: auto;
+  border-radius: 50%;
+  transform: none !important;
+  background: conic-gradient(var(--argent) calc(var(--charge, 1) * 1turn), var(--line-faint) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+}
+
+.compact .ability.is-ready .ability__fill {
+  background: var(--or);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+}
+
+.compact .ability__name {
+  grid-area: 1 / 1;
+}
+
+.compact .ability__name .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.compact .ability:not(.is-ready) .ability__name {
+  visibility: hidden;
+}
+
+.compact .ability__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.compact .ability__time {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 700 0.9375rem/1 var(--display);
+  font-variant-numeric: lining-nums tabular-nums;
+  color: var(--argent);
+}
+
+.compact .ability.is-ready .ability__time {
+  display: none;
+}
+
+.compact .ability kbd {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 0;
+  padding: 2px 4px 1px;
+  font-size: 0.625rem;
+  background: var(--woad-deep);
+}
+
+.compact .ability[aria-pressed='true'] {
+  background: var(--lapis);
+  box-shadow: 0 0 0 3px var(--or);
+}
+
+.compact .inspector {
+  position: fixed;
+  top: calc(var(--safe-t) + var(--top-h) + var(--edge));
+  right: calc(var(--safe-r) + var(--edge));
+  width: var(--inspector-w);
+  max-height: calc(100% - var(--safe-t) - var(--top-h) - var(--safe-b) - 2 * var(--edge));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 12px 14px;
+  background: var(--glass);
+  box-shadow: none;
+}
+
+.compact .inspector header {
+  display: contents;
+}
+
+.compact .inspector > :not(header, .inspector__sell) {
+  grid-column: 1 / -1;
+  margin-right: 10px;
+}
+
+.compact .inspector :is(h2, .rank) {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--step-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact .inspector .is-ranked h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
+.compact .inspector__sell {
+  grid-area: 1 / 2;
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+.compact .sell__for,
+.compact .sell__long {
+  display: none;
+}
+
+.compact .sell__short {
+  display: inline;
+}
+
+.compact .inspector .close {
+  grid-area: 1 / 3;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+}
+
+.compact .inspector :is(.stats, .section-label, .targeting, .target-hint) {
+  display: none;
+}
+
+.compact .brief {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.compact .brief__stats {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--step--1);
+  line-height: 1.3;
+  color: var(--mist);
+  font-variant-numeric: tabular-nums;
+}
+
+.compact .target-cycle {
+  flex: none;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: none;
+  color: var(--mist);
+  font-size: var(--step--1);
+}
+
+.compact .target-cycle strong {
+  margin-left: 3px;
+  color: var(--or);
+}
+
+.compact .target-cycle:focus-visible {
+  outline-offset: -3px;
+}
+
+.compact .boost {
+  margin: 0;
+  font-size: var(--step--1);
+}
+
+.compact .upgrades {
+  margin: 0;
+  gap: 8px;
+}
+
+.compact .upgrades--choice {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  column-gap: 6px;
+}
+
+.compact .upgrades__or {
+  align-self: center;
+  font-size: var(--step--1);
+}
+
+.compact .upgrade {
+  min-height: 50px;
+  padding: 6px 10px 7px;
+  gap: 0 8px;
+  align-content: start;
+}
+
+.compact :is(.inspector__sell, .upgrade__cost, .forge__cost, .brief__stats, .upgrade__short, .action-bar__cost) {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.compact #app.is-inspecting .wave-banner {
+  right: calc(var(--safe-r) + var(--inspector-w) + var(--edge));
+  max-width: calc(100% - var(--safe-r) - var(--inspector-w) - var(--edge) - 16px);
+}
+
+.compact .upgrade__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--step-0);
+}
+
+.compact .upgrade__cost {
+  font-size: var(--step--1);
+}
+
+.compact .upgrade__desc,
+.compact .upgrade__delta {
+  display: none;
+}
+
+.compact .upgrade__short {
+  display: block;
+  grid-column: 1 / -1;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--mist);
+}
+
+.compact .mastered {
+  margin: 0;
+  font-size: var(--step--1);
+}
+
+.compact .panel {
+  box-shadow: none;
+}
+
+@media (orientation: portrait) {
+  .compact .dock__bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+
+@media (max-width: 720px), (max-height: 540px) {
+  .compact {
+    --top-h: 44px;
+    --edge: 8px;
+    --inspector-w: min(320px, 48vw);
+  }
+  .compact .pennant {
+    gap: 10px;
+  }
+  .compact .pennant__run {
+    display: none;
+  }
+  .compact .pennant__title {
+    flex: 1 1 0;
+    font-size: 1rem;
+  }
+  .compact .pennant__stats {
+    margin-left: 0;
+    gap: 11px;
+  }
+  .compact .stat dt {
+    font-size: 0.8125rem;
+  }
+  .compact .stat dd,
+  .compact .stat--wave dd {
+    font-size: 1.0625rem;
+  }
+  .compact .stat--wave small {
+    font-size: 0.8125rem;
+  }
+  .compact .stat__left:not(:empty) {
+    margin-left: 5px;
+    font-size: 0.75rem;
+  }
+  .compact .tool {
+    width: 44px;
+  }
+  .compact .muster__name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .compact #start-wave {
+    min-height: 44px;
+    padding: 5px 14px;
+    font-size: var(--step-0);
+  }
+  .compact .armory {
+    gap: 6px;
+  }
+  .compact .forge {
+    width: 48px;
+    height: 54px;
+    padding: 5px 2px;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: 2px;
+    text-align: center;
+  }
+  .compact .forge__icon {
+    grid-row: auto;
+    width: 22px;
+    height: 22px;
+  }
+  .compact .forge__name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .compact .forge kbd {
+    top: -8px;
+    left: 50%;
+    translate: -50% 0;
+    min-width: 0;
+    padding: 2px 4px 1px;
+    font-size: 0.625rem;
+  }
+  .compact .ability {
+    width: 48px;
+    height: 48px;
+  }
+  .compact .ability__name .icon {
+    width: 22px;
+    height: 22px;
+  }
+  .compact .inspector {
+    padding: 2px 2px 10px 12px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 720px) and (orientation: portrait) {
+  .compact .pennant__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .compact #app.is-inspecting .wave-banner {
+    right: 0;
+    max-width: calc(100% - 32px);
+  }
+  .compact .inspector {
+    top: auto;
+    left: calc(var(--safe-l) + var(--edge));
+    right: calc(var(--safe-r) + var(--edge));
+    bottom: calc(var(--safe-b) + var(--edge));
+    width: auto;
+    max-height: 34%;
+  }
+  .compact .inspector:not([hidden]) {
+    animation-name: sheet-in;
+  }
+  .compact .dock.is-inspecting .dock__bar,
+  .compact #app.is-acting .call {
+    display: none;
+  }
+  .compact .dock.is-inspecting .toast {
+    position: fixed;
+    top: calc(var(--safe-t) + var(--top-h) + 10px);
+    bottom: auto;
+  }
+  .compact .action-bar {
+    width: 100%;
+  }
+  .compact .call {
+    max-width: calc(100vw - var(--safe-l) - var(--safe-r) - 2 * var(--edge) - var(--tiles, 4) * 54px - 4px);
+  }
+  .compact #start-wave {
+    padding-inline: 10px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #frost-overlay.is-active,
   #damage-overlay.is-active,
@@ -3037,6 +3544,8 @@ button:disabled {
   .ending:not([hidden]) .ending__card,
   .inspector:not([hidden]),
   .touch-hint.is-new,
+  .compact .help.is-coaching,
+  .compact .enemy-note,
   .action-bar:not([hidden]),
   .ability.just-ready,
   .ability.just-ready::after,

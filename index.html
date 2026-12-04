@@ -42,19 +42,26 @@
           </div>
           <div class="stat stat--wave">
             <dt><svg class="icon" aria-hidden="true"><use href="#i-swords"/></svg><span class="stat__label">Wave</span></dt>
-            <dd><span id="wave">0</span><small id="wave-total">of 10</small></dd>
+            <dd><span id="wave">0</span><small id="wave-total">of 10</small><small id="wave-left" class="stat__left"></small></dd>
           </div>
         </dl>
+        <div class="pennant__tools" role="group" aria-label="Game controls">
+          <button id="speed-cycle" class="tool tool--speed" type="button" aria-label="Game speed 1×">1×</button>
+          <button id="pause-toggle" class="tool" type="button" aria-label="Pause" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg></button>
+          <button id="menu-toggle" class="tool" type="button" aria-label="Menu"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+        </div>
       </header>
 
       <div class="sidebar">
         <section class="council panel" aria-labelledby="wave-heading">
           <h2 id="wave-heading">The first wave gathers</h2>
-          <ul id="wave-preview" class="muster"></ul>
-          <div id="wave-notes" class="wave-notes"></div>
-          <button id="start-wave" class="button button--primary" type="button">
-            <span id="start-wave-label">Start wave 1</span><kbd>Space</kbd>
-          </button>
+          <div id="wave-call" class="call">
+            <ul id="wave-preview" class="muster"></ul>
+            <div id="wave-notes" class="wave-notes"></div>
+            <button id="start-wave" class="button button--primary" type="button">
+              <span id="start-wave-label">Start wave 1</span><kbd>Space</kbd>
+            </button>
+          </div>
           <div class="tempo">
             <button id="pause" class="button button--quiet" type="button" aria-pressed="false">
               <span id="pause-label">Pause</span><kbd>P</kbd>
@@ -83,8 +90,9 @@
         <p id="toast" class="toast" role="status" aria-live="polite"></p>
         <p id="help" class="help">
           <span class="for-mouse">Right-drag or WASD to look around. Scroll to zoom.</span>
-          <span class="for-touch">Drag to look around, pinch to zoom. Tap a tower card, then tap the field twice to build.</span>
+          <span class="for-touch">Pick a tower below, then tap the field twice to build.</span>
         </p>
+        <p id="enemy-note" class="enemy-note" hidden></p>
         <div id="action-bar" class="action-bar" hidden>
           <span id="action-info" class="action-bar__info"></span>
           <p id="touch-hint" class="touch-hint" role="status" aria-live="polite" hidden></p>
@@ -135,11 +143,12 @@
             </div>
           </div>
           <div class="menu__aside">
+            <div id="menu-notes" class="menu__notes" hidden></div>
             <div id="menu-boons" class="menu__boons" hidden></div>
             <dl class="menu__keys menu__keys--touch">
               <div><dt>Drag</dt><dd>Look around</dd></div>
               <div><dt>Pinch</dt><dd>Zoom</dd></div>
-              <div><dt>Tap a card, then the field twice</dt><dd>Build</dd></div>
+              <div><dt>Tap a tower below, then the field twice</dt><dd>Build</dd></div>
               <div><dt>Tap a tower</dt><dd>Upgrade, aim or sell</dd></div>
               <div><dt>Cancel</dt><dd>Stop building or aiming</dd></div>
             </dl>
@@ -171,7 +180,7 @@
             <button id="new-run" class="button button--quiet" type="button">Start a new run</button>
           </div>
           <p id="records" class="records"></p>
-          <p class="rotate-note"><svg class="icon" aria-hidden="true"><use href="#i-rotate"/></svg>Turn your phone sideways for the best view.</p>
+          <p class="rotate-note"><svg class="icon" aria-hidden="true"><use href="#i-rotate"/></svg>Sideways shows more of the field.</p>
         </div>
       </div>
     </div>

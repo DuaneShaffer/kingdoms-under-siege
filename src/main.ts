@@ -36,6 +36,7 @@ const ENEMY_DEBRIS: Record<EnemyKind, number> = {
 };
 const SPEEDS = [1, 2, 3];
 const REWARD_KEY_DELAY_MS = 600;
+const REVEAL_MARGIN_PX = 24;
 const ARMOR_SPARK_THRESHOLD = 3;
 const MAX_LEAK_TRAUMA = 0.5;
 const MAX_FRAME_DT = 0.1;
@@ -70,6 +71,8 @@ let hover: THREE.Vector3 | null = null;
 let pointerDown: { id: number; x: number; y: number; touch: boolean; longPressed: boolean } | null = null;
 let longPressTimer = 0;
 let usingTouch = isTouchDevice();
+let revealPending = false;
+const inspectorPanel = document.getElementById('inspector')!;
 let touchPreview: { x: number; z: number; kind: TowerKind | AbilityKind } | null = null;
 let touchHint: string | null = null;
 let titleDt = 0;
@@ -335,6 +338,7 @@ function onTap(clientX: number, clientY: number, keepBuilding: boolean): void {
   const armed = state.abilityKind ?? state.buildKind;
   if (!armed) {
     state.selectedTowerId = towerAt(clientX, clientY, ground, TOUCH_PICK_DISTANCE);
+    revealPending = state.selectedTowerId !== null;
     return;
   }
   if (!ground) return;
@@ -679,14 +683,11 @@ function updateGhost(): void {
 }
 
 function touchHintText(): string | null {
-  if (state.abilityKind) {
-    const name = game.abilitySpec(state.abilityKind).name;
-    return touchPreview ? `Tap inside the circle to fire ${name}` : `Tap the field to aim ${name}`;
-  }
+  if (state.abilityKind) return touchPreview ? 'Tap inside the circle to fire' : 'Tap the field to aim';
   if (!state.buildKind) return null;
-  if (!touchPreview) return `Tap the field to place your ${TOWERS[state.buildKind].name}`;
+  if (!touchPreview) return 'Tap the field to place it';
   const problem = game.placementProblem(state.buildKind, touchPreview.x, touchPreview.z);
-  return problem ? PLACEMENT_MESSAGES[problem] : `Tap again to build here (${game.costOf(state.buildKind)}g)`;
+  return problem ? PLACEMENT_MESSAGES[problem] : 'Tap again to build here';
 }
 
 function updateHover(): void {
@@ -764,7 +765,27 @@ function frame(): void {
   updatePendingEnding(dt);
   updateGhost();
   hud.update(game, state);
+  revealSelectedTower();
   stage.renderer.render(stage.scene, stage.camera);
+}
+
+function revealSelectedTower(): void {
+  if (!revealPending || inspectorPanel.hidden) return;
+  revealPending = false;
+  const tower = state.selectedTowerId === null ? undefined : game.findTower(state.selectedTowerId);
+  if (!tower) return;
+  const sheet = inspectorPanel.getBoundingClientRect();
+  const view = canvas.getBoundingClientRect();
+  projected.set(tower.x, 0.6, tower.z).project(stage.camera);
+  const x = view.left + ((projected.x + 1) / 2) * view.width;
+  const y = view.top + ((1 - projected.y) / 2) * view.height;
+  const margin = REVEAL_MARGIN_PX;
+  const covered = x > sheet.left - margin && x < sheet.right + margin && y > sheet.top - margin && y < sheet.bottom + margin;
+  if (!covered) return;
+  const sheetAtBottom = sheet.width > view.width * 0.6;
+  if (sheetAtBottom) rig.reveal(tower.x, tower.z, view.left + view.width / 2, view.top + (sheet.top - view.top) * 0.55);
+  else if (sheet.left > view.left + view.width / 2) rig.reveal(tower.x, tower.z, view.left + (sheet.left - view.left) / 2, view.top + view.height * 0.5);
+  else rig.reveal(tower.x, tower.z, sheet.right + (view.right - sheet.right) / 2, view.top + view.height * 0.5);
 }
 
 showTitle();

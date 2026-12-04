@@ -15,6 +15,8 @@ const SHAKE_STRENGTH = 0.9;
 const FORWARD = new THREE.Vector3(-Math.sin(YAW), 0, -Math.cos(YAW));
 const RIGHT = new THREE.Vector3(Math.cos(YAW), 0, -Math.sin(YAW));
 const VIEW_OFFSET = new THREE.Vector3(Math.sin(YAW) * Math.cos(PITCH), Math.sin(PITCH), Math.cos(YAW) * Math.cos(PITCH));
+const FIT_MARGIN = 3;
+const PORTRAIT_FIT_MARGIN = -0.5;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 interface Drag {
@@ -74,7 +76,7 @@ export class CameraRig {
     this.halfWidth = halfWidth;
     this.halfDepth = halfDepth;
     this.distance = this.desiredDistance = this.fitDistance();
-    this.maxDistance = this.distance * 1.25;
+    this.maxDistance = this.zoomOutLimit();
     this.bind();
     this.apply();
   }
@@ -102,6 +104,14 @@ export class CameraRig {
     this.desiredTarget.set(0, 0, 0);
     this.distance = this.desiredDistance = this.fitDistance();
     this.apply();
+  }
+
+  reveal(x: number, z: number, clientX: number, clientY: number): void {
+    const there = this.groundPointAt(clientX, clientY);
+    if (!there) return;
+    this.desiredTarget.x = this.target.x + x - there.x;
+    this.desiredTarget.z = this.target.z + z - there.z;
+    this.clampTarget();
   }
 
   groundPointAt(clientX: number, clientY: number): THREE.Vector3 | null {
@@ -278,12 +288,16 @@ export class CameraRig {
     return codes.some((c) => this.heldKeys.has(c));
   }
 
-  private fitDistance(): number {
+  private fitDistance(margin = this.camera.aspect < 1 ? PORTRAIT_FIT_MARGIN : FIT_MARGIN): number {
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
-    const byWidth = (this.halfWidth + 3) / Math.tan(hFov / 2);
-    const byDepth = (this.halfDepth + 3) / Math.tan(vFov / 2);
+    const byWidth = (this.halfWidth + margin) / Math.tan(hFov / 2);
+    const byDepth = (this.halfDepth + margin) / Math.tan(vFov / 2);
     return THREE.MathUtils.clamp(Math.max(byWidth, byDepth), this.minDistance, 90);
+  }
+
+  private zoomOutLimit(): number {
+    return Math.max(this.fitDistance() * 1.25, this.fitDistance(FIT_MARGIN));
   }
 
   private clampTarget(): void {
@@ -358,8 +372,7 @@ export class CameraRig {
     this.dom.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('resize', () => {
-      const fit = this.fitDistance();
-      this.maxDistance = fit * 1.25;
+      this.maxDistance = this.zoomOutLimit();
       this.desiredDistance = Math.min(this.desiredDistance, this.maxDistance);
     });
   }
