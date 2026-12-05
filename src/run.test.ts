@@ -15,6 +15,9 @@ import {
   marchOn,
   newRun,
   NO_NOTES,
+  OPENING_CHOICES,
+  OPENING_PICKS,
+  openingPicksLeft,
   pickVeteran,
   priceOf,
   reroll,
@@ -26,6 +29,7 @@ import {
   type RunState,
   swearVow,
   takeFree,
+  takeOpening,
 } from './run';
 import type { VowId } from './vows';
 
@@ -44,7 +48,8 @@ const atReward = (overrides: Partial<RunState>): RunState => ({ ...finishBattle(
 describe('runs', () => {
   it('start at Ashford with the basic towers, a full castle and an empty purse', () => {
     const run = newRun(1);
-    expect(run.version).toBe(3);
+    expect(run.version).toBe(4);
+    expect(run).toMatchObject({ status: 'opening', battle: 0 });
     expect(run.battles).toHaveLength(RUN_LENGTH);
     expect(run.battles[0]).toBe('ashford');
     expect(run.battles[3]).not.toBe(run.battles[2]);
@@ -214,6 +219,93 @@ describe('runs', () => {
   });
 });
 
+describe('the opening pick', () => {
+  const startingKit = { towers: ['watchtower', 'bombard'] as TowerKind[], abilities: [] as RunState['abilities'], boons: [] };
+  const boonId = (r: Reward) => (r.type === 'boon' ? r.id : '');
+  const seeds = Array.from({ length: 200 }, (_, seed) => seed);
+
+  it('never asks for more picks than it offers', () => {
+    expect(OPENING_PICKS).toBeGreaterThan(0);
+    expect(OPENING_PICKS).toBeLessThanOrEqual(OPENING_CHOICES);
+  });
+
+  it('offers distinct boons that each do something for the starting kit', () => {
+    for (const seed of seeds.slice(0, 40)) {
+      const run = newRun(seed);
+      expect(run.offer).toHaveLength(OPENING_CHOICES);
+      expect(new Set(run.offer.map(key)).size).toBe(OPENING_CHOICES);
+      for (const reward of run.offer) {
+        expect(reward.type).toBe('boon');
+        expect(boonEligible(BOONS[boonId(reward)], startingKit), boonId(reward)).toBe(true);
+      }
+    }
+  });
+
+  it('draws from every boon the starting kit can use, rule boons included', () => {
+    const eligible = BOON_IDS.filter((id) => boonEligible(BOONS[id], startingKit));
+    const offered = new Set(seeds.flatMap((seed) => newRun(seed).offer.map(boonId)));
+    expect([...offered].sort()).toEqual([...eligible].sort());
+    expect(eligible.filter((id) => BOONS[id].rules)).toEqual(['bell-ringers', 'long-shadows', 'engineers', 'ransom']);
+  });
+
+  it('is the same for the same seed and differs between seeds', () => {
+    expect(newRun(7).offer).toEqual(newRun(7).offer);
+    expect(new Set(seeds.map((seed) => JSON.stringify(newRun(seed).offer))).size).toBeGreaterThan(seeds.length / 2);
+  });
+
+  it('grants the chosen boon and readies the first battle', () => {
+    const run = newRun(11);
+    expect(openingPicksLeft(run)).toBe(OPENING_PICKS);
+    const id = boonId(run.offer[1]);
+    const taken = takeOpening(run, 1);
+    expect(taken).toMatchObject({ status: 'battle', battle: 0, offer: [], boons: [id], lives: run.lives + (BOONS[id].kingdom?.lives ?? 0) });
+    expect(openingPicksLeft(taken)).toBe(0);
+    expect(loadoutFor(taken).boons).toEqual([id]);
+    expect(finishBattle(taken, true, taken.lives).status).toBe('reward');
+  });
+
+  it('adds Mended Walls to the castle when chosen', () => {
+    const seed = seeds.find((s) => newRun(s).offer.some((r) => key(r) === key(walls)))!;
+    const run = newRun(seed);
+    expect(takeOpening(run, run.offer.findIndex((r) => key(r) === key(walls))).lives).toBe(RUN_LIVES + BOONS.walls.kingdom!.lives!);
+  });
+
+  it('can be taken only once, and only from the opening', () => {
+    const run = newRun(12);
+    const taken = takeOpening(run, 0);
+    expect(takeOpening(taken, 1)).toBe(taken);
+    expect(takeOpening(taken, 0)).toBe(taken);
+    expect(takeOpening(run, OPENING_CHOICES)).toBe(run);
+    expect(takeOpening(finishBattle(taken, true, 20), 0).boons).toEqual(taken.boons);
+    expect(takeFree(run, 0)).toBe(run);
+    expect(marchOn(run)).toBe(run);
+  });
+
+  it('survives a save and restore before and after the pick', () => {
+    const run = newRun(13);
+    const roundTrip = (r: RunState) => restoreRun(JSON.parse(JSON.stringify(r)));
+    expect(roundTrip(run)).toEqual(run);
+    expect(roundTrip(takeOpening(run, 2))).toEqual(takeOpening(run, 2));
+  });
+});
+
+describe('saved runs from before the opening pick', () => {
+  const v3 = (run: RunState) => JSON.parse(JSON.stringify({ ...run, version: 3 }));
+  const firstBattle: RunState = { ...newRun(14), status: 'battle', offer: [] };
+
+  it('restore a battle save unchanged, without an opening pick', () => {
+    expect(restoreRun(v3(firstBattle))).toEqual(firstBattle);
+    expect(openingPicksLeft(firstBattle)).toBe(0);
+    const later = winThrough(firstBattle, 2);
+    expect(restoreRun(v3(later))).toEqual(later);
+  });
+
+  it('restore a reward save unchanged', () => {
+    const reward = swearVow(finishBattle(firstBattle, true, 17, 4), 'third-bell');
+    expect(restoreRun(v3(reward))).toEqual(reward);
+  });
+});
+
 describe('saved runs', () => {
   const v1 = (status: string) => {
     const { freeTaken: _f, crowns: _c, shop: _s, rerolls: _r, earned: _e, carried: _ca, bought: _b, vow: _v, veteran: _vt, ...rest } = finishBattle(newRun(9), true, 15);
@@ -222,7 +314,7 @@ describe('saved runs', () => {
 
   it('upgrade a version 1 save mid-reward with an empty purse and a fresh shop', () => {
     const run = restoreRun(v1('reward'))!;
-    expect(run).toMatchObject({ version: 3, status: 'reward', crowns: 0, freeTaken: false, freeChoice: null, rerolls: 0, earned: null, lives: 15, vow: null, veteran: null });
+    expect(run).toMatchObject({ version: 4, status: 'reward', crowns: 0, freeTaken: false, freeChoice: null, rerolls: 0, earned: null, lives: 15, vow: null, veteran: null });
     expect(run.offer).toHaveLength(3);
     expect(run.shop).toHaveLength(4);
     expect(restoreRun(v1('reward'))).toEqual(run);
@@ -230,7 +322,7 @@ describe('saved runs', () => {
   });
 
   it('upgrade a version 1 save between battles', () => {
-    expect(restoreRun(v1('battle'))).toMatchObject({ version: 3, status: 'battle', shop: [], crowns: 0, vow: null, veteran: null });
+    expect(restoreRun(v1('battle'))).toMatchObject({ version: 4, status: 'battle', shop: [], crowns: 0, vow: null, veteran: null });
   });
 
   it('ignore finished, unknown or broken saves', () => {
@@ -377,7 +469,7 @@ describe('saved runs from stage 2', () => {
     const { vow: _ev, spent: _es, ...oldEarned } = earned!;
     const v2 = JSON.parse(JSON.stringify({ ...rest, version: 2, earned: oldEarned }));
     const run = restoreRun(v2)!;
-    expect(run).toMatchObject({ version: 3, status: 'reward', vow: null, veteran: null, lives: 18 });
+    expect(run).toMatchObject({ version: 4, status: 'reward', vow: null, veteran: null, lives: 18 });
     expect(run.earned).toEqual({ ...oldEarned, vow: null, spent: 0 });
     expect(restoreRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
   });

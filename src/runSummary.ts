@@ -44,6 +44,7 @@ function outcomeOf(run: RunState, last?: LastBattle): string {
       return `held all ${total} battles, ${lives}`;
     case 'reward':
       return `won battle ${battle} of ${total}, ${lives}`;
+    case 'opening':
     case 'battle':
       return `battle ${battle} of ${total}, ${lives}`;
   }

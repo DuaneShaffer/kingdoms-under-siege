@@ -29,12 +29,14 @@ import {
   marchOn,
   newRun,
   notesFrom,
+  OPENING_PICKS,
   reroll,
   rerollCost,
   RUN_LIVES,
   type RunState,
   swearVow,
   takeFree,
+  takeOpening,
 } from './run';
 import { lastWin, RunStore } from './runStore';
 import { runSummary } from './runSummary';
@@ -224,10 +226,10 @@ const hud = new Hud({
   dailyMuster: () => beginRun(dailySeed()),
   startLinked: () => startLinkedRun(),
   continueRun: () => continueRun(),
-  takeFree: (index) => takeFreeReward(index),
+  takeFree: (index) => choose(index),
   buy: (index) => buyItem(index),
   reroll: () => restock(),
-  marchOn: () => march(),
+  marchOn: () => marchOut(),
   quitToTitle: () => showTitle(),
   abandonRun: () => abandonRun(),
   openMenu: () => openMenu(),
@@ -300,11 +302,11 @@ function armsFor(boons: readonly string[] | undefined): Arms | null {
 }
 
 function beginRun(seed = randomSeed()): void {
-  if (run) store.end({ ...run, status: 'lost' });
+  if (run) store.abandon(run);
   forgetLinkedSeed();
   run = newRun(seed);
   store.save(run);
-  loadBattle(run, true);
+  enterRun(run);
 }
 
 function startLinkedRun(): void {
@@ -329,11 +331,62 @@ function continueRun(): void {
   forgetLinkedSeed();
   run = store.load();
   if (!run) return beginRun();
-  loadBattle(run);
-  if (run.status === 'reward') {
-    state.paused = true;
-    showEnding(run);
+  enterRun(run);
+}
+
+function enterRun(current: RunState): void {
+  loadBattle(current);
+  if (current.status === 'battle') return;
+  state.paused = true;
+  if (current.status === 'opening') showOpening(current);
+  else showEnding(current);
+}
+
+function showOpening(current: RunState): void {
+  rewardKeysArmedAt = performance.now() + REWARD_KEY_DELAY_MS;
+  hud.showOpening(current, current.seed === dailySeed());
+}
+
+function openingReady(): boolean {
+  return hud.openingOpen && performance.now() >= rewardKeysArmedAt;
+}
+
+function choose(index: number): void {
+  if (hud.openingOpen) takeOpeningBoon(index);
+  else takeFreeReward(index);
+}
+
+function marchOut(): void {
+  if (hud.openingOpen) marchToFirstBattle();
+  else march();
+}
+
+function takeOpeningBoon(index: number): void {
+  if (!openingReady() || !run) return;
+  if (run.status !== 'opening') {
+    audio.play('deny');
+    hud.denyPurchase(null, OPENING_PICKS === 1 ? 'You already chose your boon.' : 'You already chose your boons.');
+    return;
   }
+  const next = takeOpening(run, index);
+  if (next === run) return;
+  const gained = honoursGained(run, next);
+  const name = describeReward(run.offer[index]).name;
+  run = next;
+  store.save(run);
+  audio.play('upgrade');
+  hud.updateOpening(run, `Took ${name}.`);
+  announceHonour(gained);
+}
+
+function marchToFirstBattle(): void {
+  if (!openingReady() || !run) return;
+  if (run.status !== 'battle') {
+    audio.play('deny');
+    hud.denyMarch();
+    return;
+  }
+  loadBattle(run, true);
 }
 
 function rewardScreenReady(): boolean {
@@ -432,6 +485,7 @@ function march(): void {
   const next = marchOn(run);
   if (next === run) {
     audio.play('deny');
+    hud.denyMarch();
     return;
   }
   run = next;
@@ -444,7 +498,7 @@ function countCrowns(n: number): string {
 }
 
 function abandonRun(): void {
-  if (run) store.end({ ...run, status: 'lost' });
+  if (run) store.abandon(run);
   run = null;
   showTitle();
 }
@@ -495,15 +549,16 @@ function showEnding(current: RunState): void {
   hud.showEnding(game, current, runSummary(current, { stats: game.stats, wave: game.wavesStarted }), current.seed === dailySeed());
 }
 
-function endBattle(won: boolean): void {
+function endBattle(won: boolean): boolean {
   disarm();
   state.autoStartLeft = null;
   state.selectedTowerId = null;
-  if (!run) return;
+  if (!run || run.status !== 'battle' || hud.openingOpen) return false;
   run = finishBattle(run, won, game.lives, game.stats.earlyCalls, notesFrom(game));
   if (isRunOver(run)) store.end(run);
   else store.save(run);
   pendingEnding = { won, timer: won ? 1.8 : 2.2 };
+  return true;
 }
 
 function pauseForMenu(): void {
@@ -1002,11 +1057,11 @@ window.addEventListener('keydown', (e) => {
     onEscape();
     return;
   }
-  if (hud.endingOpen && run?.status === 'reward') {
+  if (hud.openingOpen || (hud.endingOpen && run?.status === 'reward')) {
     const choice = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
     const onControl = isControl(document.activeElement);
-    if (choice >= 0) takeFreeReward(choice);
-    else if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !onControl) march();
+    if (choice >= 0) choose(choice);
+    else if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !onControl) marchOut();
     else if (e.code === 'Space' && !onControl) e.preventDefault();
     return;
   }
@@ -1208,7 +1263,7 @@ function handleEvent(event: GameEvent): void {
       effects.burst(event.x, 0.1, event.z, 0x8a7350, 6, 2);
       break;
     case 'victory':
-      endBattle(true);
+      if (!endBattle(true)) break;
       if (lastKill && !reducedMotion.matches) startFinale(lastKill);
       else celebrate();
       break;
@@ -1511,24 +1566,26 @@ if (import.meta.env.DEV) {
   createDebugPanel({
     game: () => game,
     unlockAll: () => {
-      if (!run || run.status !== 'battle') return;
+      if (!run || run.status !== 'battle' || hud.openingOpen) return;
       run = { ...run, towers: [...TOWER_ORDER], abilities: [...ABILITY_ORDER] };
       store.save(run);
       loadBattle(run);
     },
     grantBoons: (ids) => {
-      if (!run || run.status !== 'battle') return;
+      if (!run || run.status !== 'battle' || hud.openingOpen) return;
       run = { ...run, boons: [...run.boons, ...ids] };
       store.save(run);
       loadBattle(run);
     },
     addCrowns: (crowns) => {
-      if (!run || run.status !== 'battle') return;
+      if (!run || run.status !== 'battle' || hud.openingOpen) return;
       run = { ...run, crowns: run.crowns + crowns };
       store.save(run);
       loadBattle(run);
     },
-    winBattle: () => game.debugWin(),
+    winBattle: () => {
+      if (run?.status === 'battle' && !hud.openingOpen) game.debugWin();
+    },
     setSpeed: (speed) => (state.speed = speed),
     stage: () => stage,
   });

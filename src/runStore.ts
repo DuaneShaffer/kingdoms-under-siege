@@ -1,4 +1,4 @@
-import { restoreRun, type RunState } from './run';
+import { isRunOver, restoreRun, type RunState } from './run';
 import { dailySeed } from './seedWords';
 
 const RUN_KEY = 'kus.run.v1';
@@ -64,9 +64,16 @@ export class RunStore {
     this.records.bestBattle = Math.max(this.records.bestBattle, reached);
     if (run.status === 'won') this.records.won++;
     if (run.seed === dailySeed()) this.noteDaily(reached, run.status === 'won');
-    if (run.boons.length || run.status === 'won') this.enrol(run, reached);
+    const abandonedAtFirst = run.status === 'lost' && run.lives > 0 && run.battle === 0;
+    if ((run.boons.length && !abandonedAtFirst) || run.status === 'won') this.enrol(run, reached);
     this.saveRecords();
     localStorage.removeItem(RUN_KEY);
+  }
+
+  abandon(run: RunState): void {
+    if (isRunOver(run)) return;
+    if (run.status === 'opening') localStorage.removeItem(RUN_KEY);
+    else this.end({ ...run, status: 'lost' });
   }
 
   private noteDaily(reached: number, won: boolean): void {

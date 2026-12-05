@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { finishBattle, newRun, RUN_LENGTH, type RunState } from './run';
+import { finishBattle, newRun, RUN_LENGTH, type RunState, takeOpening } from './run';
 import { lastWin, localDayKey, RunStore } from './runStore';
 import { dailySeed } from './seedWords';
 
@@ -20,7 +20,60 @@ function memoryStorage(): Storage {
 const RECORDS_KEY = 'kus.records.v1';
 const won = (seed: number, boons: string[] = []): RunState => ({ ...newRun(seed), battle: RUN_LENGTH - 1, status: 'won', lives: 12, boons });
 const fell = (seed: number, boons: string[]): RunState => ({ ...finishBattle(newRun(seed), false, 0), boons });
-const abandoned = (seed: number, boons: string[]): RunState => ({ ...newRun(seed), status: 'lost', boons });
+const abandoned = (seed: number, boons: string[]): RunState => ({ ...newRun(seed), battle: 2, status: 'lost', boons });
+
+describe('the saved run', () => {
+  beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('comes back on the opening pick if it was saved there', () => {
+    const run = newRun(4);
+    new RunStore().save(run);
+    expect(new RunStore().load()).toEqual(run);
+    new RunStore().save(takeOpening(run, 0));
+    expect(new RunStore().load()).toMatchObject({ status: 'battle', battle: 0, boons: takeOpening(run, 0).boons });
+  });
+});
+
+describe('giving up a run', () => {
+  beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('forgets a run abandoned on the opening pick without recording it', () => {
+    const store = new RunStore();
+    store.save(newRun(dailySeed()));
+    store.abandon(newRun(dailySeed()));
+    expect(store.load()).toBeNull();
+    expect(store.records).toMatchObject({ finished: 0, bestBattle: 0, roll: [] });
+    expect(store.records.daily).toBeUndefined();
+  });
+
+  it('counts a run abandoned before its first battle ends but keeps it off the Roll', () => {
+    const store = new RunStore();
+    const picked = takeOpening(newRun(6), 0);
+    store.save(picked);
+    store.abandon(picked);
+    expect(store.load()).toBeNull();
+    expect(store.records).toMatchObject({ finished: 1, roll: [] });
+  });
+
+  it('enrols a run that fell in its first battle with its opening boon', () => {
+    const store = new RunStore();
+    store.end(finishBattle(takeOpening(newRun(7), 0), false, 0));
+    expect(store.records.roll).toHaveLength(1);
+    expect(store.records.roll![0]).toMatchObject({ reached: 1, abandoned: false });
+  });
+
+  it('records nothing more for a run that is already over', () => {
+    const store = new RunStore();
+    const lost = finishBattle(takeOpening(newRun(8), 0), false, 0);
+    store.end(lost);
+    store.abandon(lost);
+    store.abandon(won(9, ['tax']));
+    expect(store.records).toMatchObject({ finished: 1, won: 0 });
+    expect(store.records.roll).toHaveLength(1);
+  });
+});
 
 describe('the Roll of Arms', () => {
   beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));

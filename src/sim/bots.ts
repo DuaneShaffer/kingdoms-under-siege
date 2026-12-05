@@ -1,7 +1,7 @@
 import { BOONS } from '../data/boons';
 import { TOWERS } from '../data/towers';
 import type { LevelSpec, TowerCategory, TowerKind, TowerStats } from '../data/types';
-import { buy, canBuy, finishBattle, levelFor, loadoutFor, marchOn, newRun, notesFrom, type Reward, type RunState, swearVow, takeFree } from '../run';
+import { buy, canBuy, finishBattle, levelFor, loadoutFor, marchOn, newRun, notesFrom, openingTaken, type Reward, type RunState, swearVow, takeFree, takeOpening } from '../run';
 import type { VowId } from '../vows';
 import type { GameStats } from './entities';
 import { Game } from './game';
@@ -172,12 +172,15 @@ const SYNERGY_RANK: Record<string, number> = {
   'deep-winter': SKIP,
 };
 
+const RULE_TIEBREAK = 0.25;
+
 export const synergy: Preference = (r, run) => {
   if (r.type === 'ability') return SKIP;
   if (r.type === 'tower') return r.kind === 'frost' ? 0 : 0.5;
   const chillPayoff = run.boons.includes('shatter') || run.boons.includes('tarred-arrows');
   if (!chillPayoff && (r.id === 'lingering-chill' || r.id === 'bitter-cold')) return 6;
-  return SYNERGY_RANK[r.id] ?? 5;
+  const rank = SYNERGY_RANK[r.id] ?? 5;
+  return rank < SKIP && BOONS[r.id].rules ? rank - RULE_TIEBREAK : rank;
 };
 
 export function chase(category: TowerCategory): Preference {
@@ -214,6 +217,10 @@ function shopWithPreference(run: RunState, strategy: Strategy) {
   }
 }
 
+function preferred(run: RunState, strategy: Strategy, indices: number[]): number {
+  return indices.sort((a, b) => strategy.rank(run.offer[a], run) - strategy.rank(run.offer[b], run))[0];
+}
+
 function placeVeteran(game: Game) {
   if (!game.veteran) return;
   const spot = bestSpot(game, game.veteran.kind, true, game.veteranStats()!);
@@ -223,6 +230,12 @@ function placeVeteran(game: Game) {
 export function playRun(seed: number, strategy: Strategy): RunResult {
   const plan = strategy.plan ?? steadyPlan;
   let run: RunState = newRun(seed);
+  while (run.status === 'opening') {
+    const open = run.offer.map((_, i) => i).filter((i) => !openingTaken(run, run.offer[i]));
+    const next = takeOpening(run, preferred(run, strategy, open));
+    if (next === run) break;
+    run = next;
+  }
   const livesAfterBattle: number[] = [];
   const crownsEarned: number[] = [];
   const battles: BattleLog[] = [];
@@ -240,8 +253,7 @@ export function playRun(seed: number, strategy: Strategy): RunResult {
     if (run.earned) crownsEarned.push(run.earned.total);
     if (run.status !== 'reward') break;
     if (strategy.vow) run = swearVow(run, strategy.vow);
-    const free = run.offer.map((reward, index) => ({ reward, index })).sort((a, b) => strategy.rank(a.reward, run) - strategy.rank(b.reward, run))[0];
-    const shopped = shopWithPreference(takeFree(run, free.index), strategy);
+    const shopped = shopWithPreference(takeFree(run, preferred(run, strategy, run.offer.map((_, i) => i))), strategy);
     purchases += shopped.bought;
     run = marchOn(shopped.run);
   }

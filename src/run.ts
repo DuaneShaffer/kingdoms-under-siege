@@ -10,10 +10,12 @@ import { seededRandom } from './sim/math';
 import { isVowId, judgeVow, type VowId, type VowOutcome, vowLoadout } from './vows';
 
 export const RUN_LIVES = 20;
-const THREAT_BY_BATTLE = [0, 1.3, 2.6, 3.75, 5.0];
+const THREAT_BY_BATTLE = [0.75, 2.5, 2.6, 3.75, 5.0];
 export const RUN_LENGTH = THREAT_BY_BATTLE.length;
 const STARTING_TOWERS: TowerKind[] = ['watchtower', 'bombard'];
 const OFFER_SIZE = 3;
+export const OPENING_CHOICES = 3;
+export const OPENING_PICKS = 1;
 const SHOP_SIZE = 4;
 const WALLS = 'walls';
 
@@ -72,10 +74,10 @@ export interface BattleNotes {
 
 export const NO_NOTES: BattleNotes = { crownsSpent: 0, peakTowers: 0, towers: [] };
 
-type RunStatus = 'battle' | 'reward' | 'won' | 'lost';
+type RunStatus = 'opening' | 'battle' | 'reward' | 'won' | 'lost';
 
 export interface RunState {
-  version: 3;
+  version: 4;
   seed: number;
   battles: string[];
   battle: number;
@@ -97,7 +99,8 @@ export interface RunState {
   veteran: Veteran | null;
 }
 
-type RunStateV2 = Omit<RunState, 'version' | 'vow' | 'veteran' | 'earned'> & { version: 2; earned: Omit<Earnings, 'vow' | 'spent'> | null };
+type RunStateV3 = Omit<RunState, 'version' | 'status'> & { version: 3; status: Exclude<RunStatus, 'opening'> };
+type RunStateV2 = Omit<RunStateV3, 'version' | 'vow' | 'veteran' | 'earned'> & { version: 2; earned: Omit<Earnings, 'vow' | 'spent'> | null };
 type RunStateV1 = Omit<RunStateV2, 'version' | 'freeTaken' | 'freeChoice' | 'crowns' | 'shop' | 'rerolls' | 'earned' | 'carried' | 'bought'> & { version: 1 };
 
 export function newRun(seed: number): RunState {
@@ -105,8 +108,8 @@ export function newRun(seed: number): RunState {
   const [first, ...rest] = LEVELS.map((l) => l.id);
   const middle = shuffle(rest, random);
   const late = shuffle(LEVELS.map((l) => l.id).filter((id) => id !== middle[middle.length - 1]), random).slice(0, RUN_LENGTH - 1 - middle.length);
-  return {
-    version: 3,
+  const run: RunState = {
+    version: 4,
     seed,
     battles: [first, ...middle, ...late],
     battle: 0,
@@ -114,7 +117,7 @@ export function newRun(seed: number): RunState {
     abilities: [],
     boons: [],
     lives: RUN_LIVES,
-    status: 'battle',
+    status: 'opening',
     offer: [],
     freeTaken: false,
     freeChoice: null,
@@ -127,16 +130,18 @@ export function newRun(seed: number): RunState {
     vow: null,
     veteran: null,
   };
+  return { ...run, offer: rollOpening(run) };
 }
 
 export function restoreRun(saved: unknown): RunState | null {
   if (!saved || typeof saved !== 'object') return null;
-  let run = saved as RunStateV1 | RunStateV2 | RunState;
-  if (run.status !== 'battle' && run.status !== 'reward') return null;
+  let run = saved as RunStateV1 | RunStateV2 | RunStateV3 | RunState;
+  if (run.status !== 'opening' && run.status !== 'battle' && run.status !== 'reward') return null;
   const freshShop = run.version === 1 && run.status === 'reward';
   if (run.version === 1) run = { ...run, version: 2, freeTaken: false, freeChoice: null, crowns: 0, shop: [], rerolls: 0, earned: null, carried: 0, bought: [] };
   if (run.version === 2) run = { ...run, version: 3, vow: null, veteran: null, earned: run.earned && { ...run.earned, vow: null, spent: 0 } };
-  if (run.version !== 3) return null;
+  if (run.version === 3) run = { ...run, version: 4 };
+  if (run.version !== 4) return null;
   const restored: RunState = {
     ...run,
     freeChoice: run.freeChoice ?? null,
@@ -231,6 +236,21 @@ export function enlistVeteran(run: RunState, on: boolean): RunState {
   return { ...run, veteran: { ...run.veteran, enlisted: on } };
 }
 
+export function takeOpening(run: RunState, index: number): RunState {
+  const reward = run.offer[index];
+  if (run.status !== 'opening' || !reward || openingTaken(run, reward)) return run;
+  const next = grant(run, reward);
+  return openingPicksLeft(next) > 0 ? next : { ...next, status: 'battle', offer: [] };
+}
+
+export function openingTaken(run: Pick<RunState, 'boons'>, reward: Reward): boolean {
+  return reward.type === 'boon' && run.boons.includes(reward.id);
+}
+
+export function openingPicksLeft(run: Pick<RunState, 'status' | 'boons'>): number {
+  return run.status === 'opening' ? Math.max(0, OPENING_PICKS - run.boons.length) : 0;
+}
+
 export function takeFree(run: RunState, index: number): RunState {
   const reward = run.offer[index];
   if (run.status !== 'reward' || run.freeTaken || !reward) return run;
@@ -313,6 +333,10 @@ function unlocksFor(run: RunState): Reward[] {
 
 function boonsFor(run: RunState): Reward[] {
   return BOON_IDS.filter((id) => boonEligible(BOONS[id], run)).map((id): Reward => ({ type: 'boon', id }));
+}
+
+function rollOpening(run: RunState): Reward[] {
+  return shuffle(boonsFor(run), seededRandom(run.seed * 43 + 3)).slice(0, OPENING_CHOICES);
 }
 
 function rollOffer(run: RunState): Reward[] {

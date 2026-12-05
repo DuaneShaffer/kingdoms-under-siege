@@ -7,7 +7,22 @@ import { rankName, TOWERS } from '../data/towers';
 import type { AbilityKind, BoonScope, EnemyKind, HonourKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier, WaveGroup } from '../data/types';
 import { type Arms, armsOf, liveryOf, TINCTURE_HEX } from '../heraldry/arms';
 import { blazonOf } from '../heraldry/blazon';
-import { canBuy, canReroll, describeReward, type Earnings, earningsFor, type Reward, RUN_LENGTH, rerollCost, type RunState, type ShopItem, type Veteran } from '../run';
+import {
+  canBuy,
+  canReroll,
+  describeReward,
+  type Earnings,
+  earningsFor,
+  OPENING_PICKS,
+  openingPicksLeft,
+  openingTaken,
+  type Reward,
+  RUN_LENGTH,
+  rerollCost,
+  type RunState,
+  type ShopItem,
+  type Veteran,
+} from '../run';
 import { previewReward, type OwnedTower } from '../rewardPreview';
 import { dayKey, lastWin, type RollEntry, type RunRecords } from '../runStore';
 import { seedName } from '../seedWords';
@@ -81,6 +96,7 @@ const LOW_LIVES = 5;
 const PREVIEW_LINES = 3;
 const COPIED_MS = 2400;
 const HONOUR_TOAST_MS = 5500;
+const ARMS_POP_MS = 1200;
 const ROLL_SHOWN = 8;
 const ROLL_SHOWN_COMPACT = 5;
 
@@ -292,6 +308,7 @@ export class Hud {
   private readonly endingActions = byId('ending-actions');
   private readonly endingEarnings = byId('ending-earnings');
   private readonly endingFree = byId('ending-free');
+  private readonly freeHeading = byId('free-heading');
   private readonly freeNote = byId('free-note');
   private readonly endingMarket = byId('ending-market');
   private readonly endingShop = byId('ending-shop');
@@ -326,6 +343,8 @@ export class Hud {
   private built: OwnedTower[] = [];
   private titleRun: RunState | null = null;
   private rewardRun: RunState | null = null;
+  private openingOffer: Reward[] = [];
+  private openingPreviews: string[][] = [];
   private readonly honourToast = byId('honour-toast');
   private shownReward = { lives: 0, freeTaken: false };
   private readonly menu = byId('menu');
@@ -417,6 +436,7 @@ export class Hud {
   private shownVeteranKills = NaN;
   private honourToastTimer = 0;
   private honourPopTimer = 0;
+  private chargePopTimer = 0;
 
   constructor(actions: HudActions) {
     this.actions = actions;
@@ -509,6 +529,10 @@ export class Hud {
     return !this.ending.hidden;
   }
 
+  get openingOpen(): boolean {
+    return this.endingOpen && this.ending.classList.contains('is-opening');
+  }
+
   get menuOpen(): boolean {
     return !this.menu.hidden;
   }
@@ -577,8 +601,9 @@ export class Hud {
     this.buildAbilities(game);
     this.renderHeraldry(run.boons);
     this.help.classList.toggle('is-retired', run.battle !== 0);
-    this.startCoaching(run.battle === 0 && run.status !== 'reward');
-    if (run.status !== 'reward') this.playIntro(game, run);
+    const marching = run.status === 'battle';
+    this.startCoaching(run.battle === 0 && marching);
+    if (marching) this.playIntro(game, run);
   }
 
   private renderHeraldry(boons: readonly string[]): void {
@@ -884,6 +909,9 @@ export class Hud {
     this.ending.classList.toggle('is-defeat', lost);
     this.ending.classList.toggle('is-victory', run.status === 'won');
     this.ending.classList.toggle('is-reward', reward);
+    this.ending.classList.remove('is-opening');
+    this.freeHeading.textContent = 'Free pick';
+    this.copyButton.hidden = false;
     let title: string;
     let detail: string;
     if (reward) {
@@ -923,6 +951,72 @@ export class Hud {
     this.endingCard.focus({ preventScroll: true });
   }
 
+  showOpening(run: RunState, daily: boolean): void {
+    this.ending.hidden = false;
+    this.built = [];
+    this.openingOffer = run.offer;
+    this.openingPreviews = run.offer.map((reward) => previewReward(reward, run, this.built, PREVIEW_LINES));
+    this.showSeed(run.seed, '', daily);
+    this.copyButton.hidden = true;
+    this.syncBackdrop();
+    this.ending.classList.remove('is-defeat', 'is-victory', 'is-reward');
+    this.ending.classList.add('is-opening');
+    const first = levelName(run.battles[0]);
+    this.endingTitle.textContent = `Before ${first}`;
+    this.freeHeading.textContent = OPENING_PICKS === 1 ? 'A boon for the road' : 'Boons for the road';
+    this.marchLabel.textContent = `March to ${first}`;
+    this.armsCard.hidden = true;
+    this.endingHead.append(this.seedLine);
+    this.endingTrack.innerHTML = renderTrack(run);
+    this.endingEarnings.hidden = this.endingMarket.hidden = this.endingPledge.hidden = this.endingReport.hidden = this.endingActions.hidden = true;
+    this.endingFree.hidden = this.endingMarch.hidden = false;
+    this.endingEarnings.innerHTML = this.endingShop.innerHTML = this.endingSummary.innerHTML = '';
+    this.endingStatus.textContent = '';
+    this.hideHonourToast();
+    this.endingRewards.classList.add('is-arriving');
+    this.renderOpening(run);
+    this.endingCard.scrollTop = 0;
+    this.endingCard.tabIndex = -1;
+    this.endingCard.focus({ preventScroll: true });
+  }
+
+  updateOpening(run: RunState, message: string): void {
+    const key = focusKey(document.activeElement as HTMLElement | null);
+    const { lives } = this.shownReward;
+    this.endingRewards.classList.remove('is-arriving');
+    this.renderOpening(run, true);
+    this.restartAnimation(this.endingMiniArms, 'is-charged');
+    window.clearTimeout(this.chargePopTimer);
+    this.chargePopTimer = window.setTimeout(() => this.endingMiniArms.classList.remove('is-charged'), ARMS_POP_MS);
+    const livesShown = this.endingDetail.querySelector<HTMLElement>('.ending__lives');
+    if (livesShown && run.lives > lives) this.restartAnimation(livesShown, 'is-gained');
+    const target = key ? this.endingCard.querySelector<HTMLElement>(key) : null;
+    if (target) target.focus({ preventScroll: true });
+    this.endingStatus.textContent = message;
+  }
+
+  private renderOpening(run: RunState, glint = false): void {
+    this.rewardRun = run;
+    this.renderMiniArms(run, glint, true);
+    const left = openingPicksLeft(run);
+    const offer = this.openingOffer;
+    this.endingRewards.classList.toggle('is-taken', left === 0);
+    this.endingRewards.innerHTML = offer
+      .map((reward, i) => {
+        const taken = openingTaken(run, reward);
+        const closed = taken || left === 0;
+        const preview = closed ? this.openingPreviews[i] : previewReward(reward, run, this.built, PREVIEW_LINES);
+        return renderReward(reward, i, closed, taken, preview, openingKind(reward));
+      })
+      .join('');
+    this.shownReward = { lives: run.lives, freeTaken: left === 0 };
+    this.endingDetail.innerHTML = `The castle has <span class="ending__lives">${countLives(run.lives)}</span> to last all ${countWord(run.battles.length)} battles.`;
+    this.freeNote.textContent = left ? `Choose ${countWord(left)}${left < OPENING_PICKS ? ' more' : ''}` : '';
+    const chosen = offer.filter((reward) => openingTaken(run, reward)).map((reward) => describeReward(reward).name);
+    this.marchButton.disabled = left > 0;
+    this.marchNote.textContent = left ? `Choose ${boonsToChoose(left)} first.` : `You march with ${chosen.join(' and ')}.`;
+  }
+
   updateReward(run: RunState, message: string): void {
     const key = focusKey(document.activeElement as HTMLElement | null);
     const before = Number(this.purseCount.textContent);
@@ -947,7 +1041,7 @@ export class Hud {
     this.endingMiniArms.querySelector(`[data-honour="${h}"]`)?.classList.add('is-fresh');
     this.restartAnimation(this.endingMiniArms, 'is-honoured');
     window.clearTimeout(this.honourPopTimer);
-    this.honourPopTimer = window.setTimeout(() => this.endingMiniArms.classList.remove('is-honoured'), 1200);
+    this.honourPopTimer = window.setTimeout(() => this.endingMiniArms.classList.remove('is-honoured'), ARMS_POP_MS);
     const livery = liveryOf(armsOf(run.boons));
     const toast = this.honourToast;
     toast.style.setProperty('--ribbon', tinctureCss(livery?.colour ?? 'azure'));
@@ -970,9 +1064,9 @@ export class Hud {
     this.endingCard.classList.remove('is-proclaiming');
   }
 
-  private renderMiniArms(run: RunState, glint = false): void {
-    this.endingMiniArms.hidden = run.boons.length === 0;
-    if (!run.boons.length) {
+  private renderMiniArms(run: RunState, glint = false, bare = false): void {
+    this.endingMiniArms.hidden = run.boons.length === 0 && !bare;
+    if (this.endingMiniArms.hidden) {
       this.endingMiniArms.innerHTML = '';
       return;
     }
@@ -1023,6 +1117,10 @@ export class Hud {
     this.actions.swearVow(vowOf(target));
   }
 
+  denyMarch(): void {
+    this.restartAnimation(this.marchNote, 'is-denied');
+  }
+
   denyPurchase(index: number | null, message: string): void {
     const price = index === null ? null : this.endingShop.querySelector<HTMLElement>(`[data-shop="${index}"] .ware__price`);
     if (price) this.restartAnimation(price, 'is-denied');
@@ -1050,7 +1148,7 @@ export class Hud {
     const taken = run.freeChoice;
     this.endingRewards.classList.toggle('is-taken', run.freeTaken);
     const preview = (reward: Reward) => previewReward(reward, run, this.built, PREVIEW_LINES);
-    this.endingRewards.innerHTML = run.offer.map((reward, i) => renderReward(reward, i, run.freeTaken, i === taken, preview(reward))).join('');
+    this.endingRewards.innerHTML = run.offer.map((reward, i) => renderReward(reward, i, run.freeTaken, i === taken, run.freeTaken ? [] : preview(reward))).join('');
     this.shownReward = { lives: run.lives, freeTaken: run.freeTaken };
     this.endingDetail.innerHTML = rewardDetail(run);
     this.freeNote.textContent = run.freeTaken ? '' : 'Choose one';
@@ -1741,20 +1839,20 @@ function renderActionInfo(iconName: IconName, name: string, description: string,
   return `${icon(iconName, 'action-bar__icon')}<span class="action-bar__name">${name}${price}</span><span class="action-bar__desc">${description}</span>`;
 }
 
-function renderRewardBody(reward: Reward, preview: string[]): string {
+function renderRewardBody(reward: Reward, preview: string[], kind = rewardKind(reward)): string {
   const info = describeReward(reward);
   const lines = preview.length ? `<span class="reward__preview">${preview.map((line) => `<span>${line}</span>`).join('')}</span>` : '';
   return `${rewardGlyph(reward)}
-    <span class="reward__head"><span class="reward__name">${info.name}</span> <span class="reward__kind">${rewardKind(reward)}</span></span>
+    <span class="reward__head"><span class="reward__name">${info.name}</span> <span class="reward__kind">${kind}</span></span>
     <span class="reward__desc">${emphasize(info.description)}</span>
     ${lines}`;
 }
 
-function renderReward(reward: Reward, i: number, closed: boolean, taken: boolean, preview: string[]): string {
+function renderReward(reward: Reward, i: number, closed: boolean, taken: boolean, preview: string[], kind?: string): string {
   const state = taken ? ' is-chosen' : closed ? ' is-passed' : '';
   const marker = taken ? '<span class="reward__mark">Taken</span>' : closed ? '' : `<kbd>${i + 1}</kbd>`;
   return `<button type="button" class="reward reward--${reward.type}${state}" data-reward="${i}"${closed ? ' aria-disabled="true"' : ''}>
-    ${renderRewardBody(reward, closed ? [] : preview)}
+    ${renderRewardBody(reward, preview, kind)}
     ${marker}
   </button>`;
 }
@@ -1794,6 +1892,10 @@ function renderWare(item: ShopItem, i: number, run: RunState, preview: string[])
 
 function rewardKind(reward: Reward): string {
   return reward.type === 'boon' ? `Boon for ${boonTarget(BOONS[reward.id].scope)}` : describeReward(reward).label;
+}
+
+function openingKind(reward: Reward): string | undefined {
+  return reward.type === 'boon' ? `For ${boonTarget(BOONS[reward.id].scope)}` : undefined;
 }
 
 
@@ -1854,6 +1956,7 @@ function describeRecords(records: RunRecords): string {
 }
 
 function describeSavedRun(run: RunState): string {
+  if (run.status === 'opening') return `Your run has not marched yet. Continue to choose ${boonsToChoose(openingPicksLeft(run))} before ${levelName(run.battles[0])}.`;
   const battle = `battle ${run.battle + 1} of ${run.battles.length}`;
   const purse = run.crowns ? ` and ${countCrowns(run.crowns)}` : '';
   if (run.status === 'reward') return `You held ${battle} with ${countLives(run.lives)} left${purse}. ${savedRewardNext(run)}`;
@@ -2162,7 +2265,7 @@ function renderTrack(run: RunState): string {
   const steps = run.battles.map((id, i) => {
     const name = LEVELS.find((l) => l.id === id)?.name ?? id;
     const done = i < run.battle || run.status === 'won' || (i === run.battle && run.status === 'reward');
-    const state = done ? 'done' : i === run.battle ? (run.status === 'lost' ? 'lost' : 'current') : i === revealedThrough ? 'next' : 'ahead';
+    const state = done ? 'done' : i === run.battle ? (run.status === 'lost' ? 'lost' : run.status === 'opening' ? 'next' : 'current') : i === revealedThrough ? 'next' : 'ahead';
     const label = i > revealedThrough ? 'Unknown road' : name;
     const status = TRACK_STATUS[state] ? `<span class="visually-hidden">, ${TRACK_STATUS[state]}</span>` : '';
     return `<li class="track__step track__step--${state}"><span class="track__mark" aria-hidden="true">${roman(i + 1)}</span><span class="track__name">${label}${status}</span></li>`;
@@ -2256,6 +2359,15 @@ function veteranRecord(order: VeteranOrder): string {
 
 function levelName(id: string): string {
   return LEVELS.find((l) => l.id === id)?.name ?? id;
+}
+
+function boonsToChoose(left: number): string {
+  const more = left < OPENING_PICKS ? ' more' : '';
+  return left === 1 && !more ? 'a boon' : `${countWord(left)}${more} ${left === 1 ? 'boon' : 'boons'}`;
+}
+
+function countWord(n: number): string {
+  return ['no', 'one', 'two', 'three', 'four', 'five'][n] ?? String(n);
 }
 
 function countBoons(n: number): string {

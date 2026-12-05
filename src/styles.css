@@ -1953,7 +1953,7 @@ html:not(.compact) .muster {
   color: var(--argent);
 }
 
-.track__step--ahead {
+.track__step--ahead .track__mark {
   color: rgba(170, 181, 205, 0.75);
 }
 
@@ -2968,6 +2968,20 @@ html:not(.compact) .menu__boons:not([hidden]) {
 
 #ending-track {
   margin-bottom: 22px;
+}
+
+#ending.is-opening .reward__kind {
+  color: var(--mist);
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  #ending.is-opening #ending-track {
+    display: none;
+  }
+  .ending__arms .arms {
+    width: 28px;
+    height: auto;
+  }
 }
 
 #ending.is-defeat {
@@ -4076,7 +4090,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
   width: 21px;
 }
 
-.ending__arms.is-honoured .arms {
+.ending__arms:is(.is-honoured, .is-charged) .arms {
   animation: arms-pop 280ms ease-out;
 }
 
@@ -4091,7 +4105,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
   transform: translateX(-110%);
 }
 
-.ending__arms.is-honoured .arms__glint {
+.ending__arms:is(.is-honoured, .is-charged) .arms__glint {
   animation: arms-glint 750ms ease-in-out 150ms both;
 }
 
@@ -5686,7 +5700,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
   .stat dt .stat__bells .icon {
     animation: none;
   }
-  .ending__arms.is-honoured .arms,
+  .ending__arms:is(.is-honoured, .is-charged) .arms,
   .medal.is-new,
   .medal.is-fresh {
     animation: fade-in 300ms ease-out;
@@ -5694,7 +5708,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
   .honour-toast.is-showing::before {
     animation: none;
   }
-  .ending__arms.is-honoured .arms__glint {
+  .ending__arms:is(.is-honoured, .is-charged) .arms__glint {
     animation: none;
   }
   .honour-toast.is-showing {
