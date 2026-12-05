@@ -3,6 +3,7 @@ import { dailySeed } from './seedWords';
 
 const RUN_KEY = 'kus.run.v1';
 const RECORDS_KEY = 'kus.records.v1';
+const ROLL_SIZE = 12;
 
 export interface DailyRecord {
   day: string;
@@ -10,15 +11,35 @@ export interface DailyRecord {
   won: boolean;
 }
 
+export interface RollEntry {
+  seed: number;
+  day: string;
+  won: boolean;
+  reached: number;
+  lives: number;
+  abandoned: boolean;
+  daily: boolean;
+  boons: string[];
+}
+
 export interface RunRecords {
   finished: number;
   won: number;
   bestBattle: number;
   daily?: DailyRecord;
+  roll?: RollEntry[];
+}
+
+export function lastWin(records: RunRecords): RollEntry | null {
+  return records.roll?.find((entry) => entry.won) ?? null;
 }
 
 export function dayKey(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
+}
+
+export function localDayKey(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
 export class RunStore {
@@ -26,6 +47,7 @@ export class RunStore {
 
   constructor() {
     this.records = { finished: 0, won: 0, bestBattle: 0, ...read<RunRecords>(RECORDS_KEY) };
+    this.records.roll = sanitizeRoll(this.records.roll);
   }
 
   load(): RunState | null {
@@ -42,6 +64,7 @@ export class RunStore {
     this.records.bestBattle = Math.max(this.records.bestBattle, reached);
     if (run.status === 'won') this.records.won++;
     if (run.seed === dailySeed()) this.noteDaily(reached, run.status === 'won');
+    if (run.boons.length || run.status === 'won') this.enrol(run, reached);
     this.saveRecords();
     localStorage.removeItem(RUN_KEY);
   }
@@ -52,9 +75,40 @@ export class RunStore {
     this.records.daily = { day, reached: Math.max(reached, earlier?.reached ?? 0), won: won || !!earlier?.won };
   }
 
+  private enrol(run: RunState, reached: number): void {
+    const entry: RollEntry = {
+      seed: run.seed,
+      day: localDayKey(),
+      won: run.status === 'won',
+      reached,
+      lives: run.lives,
+      abandoned: run.status === 'lost' && run.lives > 0,
+      daily: run.seed === dailySeed(),
+      boons: [...run.boons],
+    };
+    const roll = [entry, ...(this.records.roll ?? [])];
+    const kept = roll.slice(0, ROLL_SIZE);
+    const win = roll.find((e) => e.won);
+    if (win && !kept.includes(win)) kept[ROLL_SIZE - 1] = win;
+    this.records.roll = kept;
+  }
+
   private saveRecords(): void {
     localStorage.setItem(RECORDS_KEY, JSON.stringify(this.records));
   }
+}
+
+function sanitizeRoll(roll: unknown): RollEntry[] {
+  if (!Array.isArray(roll)) return [];
+  return roll.filter(
+    (e): e is RollEntry =>
+      !!e &&
+      typeof e === 'object' &&
+      typeof e.seed === 'number' &&
+      typeof e.won === 'boolean' &&
+      Array.isArray(e.boons) &&
+      e.boons.every((b: unknown) => typeof b === 'string'),
+  );
 }
 
 function read<T>(key: string): T | null {

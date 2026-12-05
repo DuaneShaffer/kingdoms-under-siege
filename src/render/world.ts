@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Lighting } from '../data/types';
+import { type Arms, liveryOf, TINCTURE_HEX } from '../heraldry/arms';
+import { blazonOf } from '../heraldry/blazon';
 import { seededRandom, type Vec2 } from '../sim/math';
 import type { Game } from '../sim/game';
 import { distanceToRiver, type Obstacle, type River } from '../sim/terrain';
 import type { Route } from '../sim/route';
+import { bannerOfArmsTexture } from './armsTexture';
 import * as C from './palette';
+import { createPathIndex, type PathIndex } from './pathIndex';
 import { isTouchDevice } from './stage';
 
 const GROUND_SIZE = 90;
@@ -28,6 +32,14 @@ const FLOWER_CLUMPS = Math.round(40 * DECOR_DENSITY);
 const PEBBLES_PER_UNIT = 2.5 * DECOR_DENSITY;
 const CLEARING_RADIUS = 0.6;
 
+const HILL_FADE_START = 1.2;
+const HILL_FADE_END = 4;
+const FOREST_CLEARANCE = 2.2;
+const BANK_CLEARANCE = BANK_OUTER - 0.2;
+export const roadClearance = (roadWidth: number): number => roadWidth / 2 + 0.05;
+export const PATH_CLEARANCES = { hillFade: HILL_FADE_END, forest: FOREST_CLEARANCE, bank: BANK_CLEARANCE } as const;
+export const PATH_QUERY_CAP = 4;
+
 const WINDOW_GLOW: Record<Lighting, number> = { noon: 0, morning: 0.35, dusk: 1.8 };
 const CHIMNEY_TOP = new THREE.Vector3(0.3, 2.55, -0.25);
 const PUFF_INTERVAL = 0.6;
@@ -37,11 +49,14 @@ const MERLON_SPACING = 0.32;
 const ambient = { uTime: { value: 0 } };
 
 export interface World {
+  readonly levelId: string;
   group: THREE.Group;
   castle: THREE.Group;
   update(elapsed: number, dt: number): void;
   setClearings(points: readonly { x: number; z: number }[]): void;
   setCastleHit(amount: number): void;
+  setArms(arms: Arms | null): void;
+  reset(): void;
 }
 
 export function buildWorld(game: Game): World {
@@ -57,7 +72,9 @@ export function buildWorld(game: Game): World {
   const vergeColorAt = withRiverBanks(riversOf(game), groundColorAt);
   game.routes.forEach((route, i) => group.add(buildRoad(route, game.level.roadWidth, heightAt, vergeColorAt, i)));
   for (const route of game.routes) for (const river of game.rivers) for (const crossing of crossings(route, river)) group.add(buildBridge(crossing, game.level.roadWidth, river.width));
+  const home = { x: castle.group.position.x, z: castle.group.position.z };
   return {
+    levelId: game.level.id,
     group,
     castle: castle.group,
     update(elapsed) {
@@ -67,6 +84,13 @@ export function buildWorld(game: Game): World {
     },
     setClearings: meadow.setClearings,
     setCastleHit: castle.setHit,
+    setArms: castle.setArms,
+    reset() {
+      castle.group.position.set(home.x, 0, home.z);
+      castle.group.rotation.set(0, 0, 0);
+      castle.setHit(0);
+      meadow.setClearings([]);
+    },
   };
 }
 
@@ -76,14 +100,18 @@ export function disposeWorld(world: World): void {
     if (o instanceof THREE.Mesh) {
       o.geometry.dispose();
       const materials = Array.isArray(o.material) ? o.material : [o.material];
-      for (const m of materials) m.dispose();
+      for (const m of materials) {
+        const map = (m as THREE.MeshStandardMaterial).map;
+        if (map && map !== plainGules) map.dispose();
+        m.dispose();
+      }
     }
     if (o instanceof THREE.InstancedMesh) o.dispose();
   });
 }
 
 type HeightField = (x: number, z: number) => number;
-type ColorAt = (x: number, z: number, target: THREE.Color) => THREE.Color;
+type ColorAt = (x: number, z: number, target: THREE.Color, height?: number) => THREE.Color;
 type Jitter = (x: number, z: number) => number;
 
 const noJitter: Jitter = () => 0;
@@ -157,19 +185,30 @@ function waterMaterial(lift: number): THREE.MeshStandardMaterial {
   return material;
 }
 
-function distanceToPaths(game: Game, p: Vec2): number {
-  let best = Infinity;
-  for (const r of game.routes) best = Math.min(best, r.distanceTo(p));
-  for (const r of riversOf(game)) best = Math.min(best, distanceToRiver(r, p) - r.width / 2);
-  return best;
+const pathIndexes = new WeakMap<Game, PathIndex>();
+
+function pathsOf(game: Game): PathIndex {
+  let paths = pathIndexes.get(game);
+  if (!paths) {
+    paths = createPathIndex(
+      [
+        ...game.routes.map((r) => ({ points: r.points, pad: 0, kind: 'route' as const })),
+        ...riversOf(game).map((r) => ({ points: r.points, pad: r.width / 2, kind: 'river' as const })),
+      ],
+      PATH_QUERY_CAP,
+    );
+    pathIndexes.set(game, paths);
+  }
+  return paths;
 }
 
 function createHeightField(game: Game): HeightField {
   const { halfWidth, halfDepth } = game.level;
+  const paths = pathsOf(game);
   return (x, z) => {
     const outside = Math.max(Math.abs(x) - halfWidth, Math.abs(z) - halfDepth, 0);
     if (outside <= 0) return 0;
-    const nearRoad = THREE.MathUtils.smoothstep(distanceToPaths(game, { x, z }), 1.2, 4);
+    const nearRoad = THREE.MathUtils.smoothstep(paths.distance(x, z), HILL_FADE_START, HILL_FADE_END);
     const rise = Math.pow(outside, 1.35) * 0.32 + noise(x * 0.35, z * 0.35) * Math.min(outside, 3) * 0.5;
     return Math.max(0, rise) * nearRoad;
   };
@@ -180,7 +219,7 @@ function createGroundColor(game: Game, heightAt: HeightField): ColorAt {
   const outside = new THREE.Color(C.GRASS_OUTSIDE);
   const hill = new THREE.Color(C.HILL);
   const { halfWidth, halfDepth } = game.level;
-  return (x, z, target) => {
+  return (x, z, target, height = heightAt(x, z)) => {
     const edge = Math.max(Math.abs(x) - halfWidth, Math.abs(z) - halfDepth);
     const field = THREE.MathUtils.smoothstep(edge, -0.2, 0.4);
     const variation = noise(x * 0.6, z * 0.6) * 0.06 + noise(x * 2.3, z * 2.3) * 0.03;
@@ -188,7 +227,7 @@ function createGroundColor(game: Game, heightAt: HeightField): ColorAt {
     return target
       .copy(inside)
       .lerp(outside, field)
-      .lerp(hill, Math.min(1, heightAt(x, z) / 4))
+      .lerp(hill, Math.min(1, height / 4))
       .offsetHSL(patch * 0.022, patch * 0.07, variation);
   };
 }
@@ -219,8 +258,9 @@ function buildGround(heightAt: HeightField, groundColorAt: ColorAt): THREE.Mesh 
   for (let i = 0; i < position.count; i++) {
     const x = position.getX(i);
     const z = position.getZ(i);
-    position.setY(i, heightAt(x, z) - 0.02);
-    groundColorAt(x, z, color).toArray(colors, i * 3);
+    const h = heightAt(x, z);
+    position.setY(i, h - 0.02);
+    groundColorAt(x, z, color, h).toArray(colors, i * 3);
   }
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
@@ -380,12 +420,13 @@ function buildForest(game: Game, heightAt: HeightField): THREE.Group {
   const random = seededRandom(game.level.decorSeed + 99);
   const { halfWidth, halfDepth } = game.level;
   const castle = game.castle;
+  const paths = pathsOf(game);
   for (let i = 0; i < 1400; i++) {
     const x = (random() * 2 - 1) * 38;
     const z = (random() * 2 - 1) * 30;
     const outside = Math.max(Math.abs(x) - halfWidth, Math.abs(z) - halfDepth);
     if (outside < 0.6) continue;
-    if (distanceToPaths(game, { x, z }) < 2.2 || Math.hypot(x - castle.x, z - castle.z) < 3.2) continue;
+    if (paths.distance(x, z) < FOREST_CLEARANCE || Math.hypot(x - castle.x, z - castle.z) < 3.2) continue;
     if (random() > 0.45 + outside * 0.08) continue;
     const r = random();
     add({ x, z, kind: r < 0.62 ? 'pine' : r < 0.92 ? 'oak' : 'rock', scale: 0.9 + random() * 0.7, rotation: random() * Math.PI * 2 });
@@ -492,15 +533,10 @@ function isNearAny(points: readonly { x: number; z: number }[], x: number, z: nu
 }
 
 function openGround(game: Game): (x: number, z: number) => boolean {
-  const roadClearance = game.level.roadWidth / 2 + 0.05;
-  return (x, z) => {
-    const p = { x, z };
-    return (
-      Math.hypot(x - game.castle.x, z - game.castle.z) >= 1.6 &&
-      game.routes.every((r) => r.distanceTo(p) >= roadClearance) &&
-      riversOf(game).every((r) => distanceToRiver(r, p) >= r.width / 2 + BANK_OUTER - 0.2)
-    );
-  };
+  const clearance = roadClearance(game.level.roadWidth);
+  const paths = pathsOf(game);
+  return (x, z) =>
+    Math.hypot(x - game.castle.x, z - game.castle.z) >= 1.6 && paths.distance(x, z, 'route') >= clearance && paths.distance(x, z, 'river') >= BANK_CLEARANCE;
 }
 
 function tuftGeometry(): THREE.BufferGeometry {
@@ -801,6 +837,27 @@ function buildBraziers(group: THREE.Group, span: number): THREE.Mesh[] {
 
 interface CastleView extends Animated {
   setHit(amount: number): void;
+  setArms(arms: Arms | null): void;
+}
+
+let plainGules: THREE.CanvasTexture | null = null;
+
+function plainGulesTexture(): THREE.CanvasTexture {
+  if (!plainGules) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 4;
+    canvas.height = 4;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = `#${C.GULES.toString(16).padStart(6, '0')}`;
+    ctx.fillRect(0, 0, 4, 4);
+    plainGules = new THREE.CanvasTexture(canvas);
+    plainGules.colorSpace = THREE.SRGBColorSpace;
+  }
+  return plainGules;
+}
+
+export function armsFlagMaterial(): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({ color: 0xffffff, map: plainGulesTexture(), roughness: 0.8, side: THREE.DoubleSide });
 }
 
 function buildCastle(game: Game): CastleView {
@@ -810,6 +867,7 @@ function buildCastle(game: Game): CastleView {
   const roof = new THREE.MeshStandardMaterial({ color: C.SLATE, roughness: 0.7, flatShading: true });
   const gules = new THREE.MeshStandardMaterial({ color: C.GULES, roughness: 0.8, side: THREE.DoubleSide });
   const orCloth = new THREE.MeshStandardMaterial({ color: C.OR, roughness: 0.8, side: THREE.DoubleSide });
+  const flagCloth = armsFlagMaterial();
   const or = new THREE.MeshStandardMaterial({ color: C.OR, roughness: 0.5, metalness: 0.3 });
 
   const keep = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.8, 1.3), stone);
@@ -865,7 +923,7 @@ function buildCastle(game: Game): CastleView {
 
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1, 5), or);
   pole.position.y = 3.1;
-  const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.36, 10, 2).translate(0.3, 0, 0), gules);
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.36, 10, 2).translate(0.3, 0, 0), flagCloth);
   flag.position.set(0.02, 3.4, 0);
   const flagRest = Float32Array.from(flag.geometry.attributes.position.array);
   castle.add(pole, flag);
@@ -879,6 +937,7 @@ function buildCastle(game: Game): CastleView {
   castle.position.set(game.castle.x, 0, game.castle.z);
 
   const hitMaterials = [stone, stoneDark, roof];
+  let shownBlazon = '';
   return {
     group: castle,
     animate(t) {
@@ -888,6 +947,17 @@ function buildCastle(game: Game): CastleView {
     },
     setHit(amount) {
       for (const m of hitMaterials) m.emissive.setHex(C.GULES).multiplyScalar(0.35 * Math.min(1, amount));
+    },
+    setArms(arms) {
+      const blazon = arms ? blazonOf(arms) : '';
+      if (blazon === shownBlazon) return;
+      shownBlazon = blazon;
+      const livery = arms && liveryOf(arms);
+      gules.color.setHex(arms?.chief ? TINCTURE_HEX[arms.chief.tincture] : C.GULES);
+      orCloth.color.setHex(livery ? TINCTURE_HEX[livery.metal] : C.OR);
+      const previous = flagCloth.map;
+      flagCloth.map = livery ? bannerOfArmsTexture(arms) : plainGulesTexture();
+      if (previous && previous !== plainGules) previous.dispose();
     },
   };
 }

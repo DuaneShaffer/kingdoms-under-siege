@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { BOONS } from './data/boons';
+import { BOON_IDS, BOONS } from './data/boons';
+import type { TowerKind } from './data/types';
+import type { TowerRecord } from './sim/entities';
 import {
+  type BattleNotes,
   boonEligible,
   buy,
   canBuy,
   canReroll,
   earningsFor,
+  enlistVeteran,
   finishBattle,
   loadoutFor,
   marchOn,
   newRun,
+  NO_NOTES,
+  pickVeteran,
   priceOf,
   reroll,
   rerollCost,
@@ -18,8 +24,10 @@ import {
   RUN_LENGTH,
   RUN_LIVES,
   type RunState,
+  swearVow,
   takeFree,
 } from './run';
+import type { VowId } from './vows';
 
 const winThrough = (run: RunState, battles: number): RunState => {
   for (let i = 0; i < battles; i++) run = marchOn(takeFree(finishBattle(run, true, run.lives), 0));
@@ -36,7 +44,7 @@ const atReward = (overrides: Partial<RunState>): RunState => ({ ...finishBattle(
 describe('runs', () => {
   it('start at Ashford with the basic towers, a full castle and an empty purse', () => {
     const run = newRun(1);
-    expect(run.version).toBe(2);
+    expect(run.version).toBe(3);
     expect(run.battles).toHaveLength(RUN_LENGTH);
     expect(run.battles[0]).toBe('ashford');
     expect(run.battles[3]).not.toBe(run.battles[2]);
@@ -79,12 +87,13 @@ describe('runs', () => {
   });
 
   it('pay Crowns for a win, with bonuses for lives kept and waves called early', () => {
-    expect(earningsFor(20, 20, 0)).toEqual({ leaks: 0, win: 3, livesKept: 2, early: 0, total: 5 });
-    expect(earningsFor(20, 17, 3)).toEqual({ leaks: 3, win: 3, livesKept: 1, early: 1, total: 5 });
-    expect(earningsFor(25, 21, 8)).toEqual({ leaks: 4, win: 3, livesKept: 0, early: 2, total: 5 });
-    expect(earningsFor(20, 5, 20)).toEqual({ leaks: 15, win: 3, livesKept: 0, early: 3, total: 6 });
+    const none = { vow: null, spent: 0 };
+    expect(earningsFor(20, 20, 0)).toEqual({ leaks: 0, win: 3, livesKept: 2, early: 0, ...none, total: 5 });
+    expect(earningsFor(20, 17, 3)).toEqual({ leaks: 3, win: 3, livesKept: 1, early: 1, ...none, total: 5 });
+    expect(earningsFor(25, 21, 8)).toEqual({ leaks: 4, win: 3, livesKept: 0, early: 2, ...none, total: 5 });
+    expect(earningsFor(20, 5, 20)).toEqual({ leaks: 15, win: 3, livesKept: 0, early: 3, ...none, total: 6 });
     const run = finishBattle({ ...newRun(2), crowns: 2 }, true, 20, 6);
-    expect(run.earned).toEqual({ leaks: 0, win: 3, livesKept: 2, early: 2, total: 7 });
+    expect(run.earned).toEqual({ leaks: 0, win: 3, livesKept: 2, early: 2, ...none, total: 7 });
     expect(run.crowns).toBe(9);
     expect(run.carried).toBe(2);
     const lost = finishBattle(run, false, 0);
@@ -178,6 +187,25 @@ describe('runs', () => {
     expect(boonEligible(BOONS['walls'], { ...run, boons: ['walls'] })).toBe(true);
   });
 
+  it('only offer rule boons once you hold what they need', () => {
+    const run = { towers: ['watchtower', 'bombard'] as TowerKind[], abilities: [] as RunState['abilities'], boons: [] };
+    const eligible = (id: string, holdings = run) => boonEligible(BOONS[id], holdings);
+    for (const id of ['tarred-arrows', 'shatter', 'beacons', 'gleaners', 'second-quiver']) expect(eligible(id), id).toBe(false);
+    for (const id of ['bell-ringers', 'long-shadows', 'engineers', 'ransom']) expect(eligible(id), id).toBe(true);
+    const withFrost = { ...run, towers: [...run.towers, 'frost'] as TowerKind[] };
+    expect(eligible('tarred-arrows', withFrost)).toBe(true);
+    expect(eligible('shatter', withFrost)).toBe(true);
+    const withBanner = { ...run, towers: [...run.towers, 'banner'] as TowerKind[] };
+    expect(eligible('beacons', withBanner)).toBe(true);
+    expect(eligible('gleaners', withBanner)).toBe(true);
+    expect(eligible('second-quiver', { ...run, abilities: ['volley'] })).toBe(true);
+  });
+
+  it('price rule boons', () => {
+    const prices: Record<string, number> = { shatter: 5, gleaners: 5, 'bell-ringers': 3, 'long-shadows': 3, engineers: 3 };
+    for (const id of BOON_IDS.filter((id) => BOONS[id].rules)) expect(priceOf({ type: 'boon', id }), id).toBe(prices[id] ?? 4);
+  });
+
   it('end in victory after the last battle and in defeat on any loss', () => {
     const last = winThrough(newRun(4), RUN_LENGTH - 1);
     expect(last.battle).toBe(RUN_LENGTH - 1);
@@ -188,13 +216,13 @@ describe('runs', () => {
 
 describe('saved runs', () => {
   const v1 = (status: string) => {
-    const { freeTaken: _f, crowns: _c, shop: _s, rerolls: _r, earned: _e, carried: _ca, bought: _b, ...rest } = finishBattle(newRun(9), true, 15);
+    const { freeTaken: _f, crowns: _c, shop: _s, rerolls: _r, earned: _e, carried: _ca, bought: _b, vow: _v, veteran: _vt, ...rest } = finishBattle(newRun(9), true, 15);
     return JSON.parse(JSON.stringify({ ...rest, version: 1, status, offer: status === 'reward' ? rest.offer : [] }));
   };
 
   it('upgrade a version 1 save mid-reward with an empty purse and a fresh shop', () => {
     const run = restoreRun(v1('reward'))!;
-    expect(run).toMatchObject({ version: 2, status: 'reward', crowns: 0, freeTaken: false, freeChoice: null, rerolls: 0, earned: null, lives: 15 });
+    expect(run).toMatchObject({ version: 3, status: 'reward', crowns: 0, freeTaken: false, freeChoice: null, rerolls: 0, earned: null, lives: 15, vow: null, veteran: null });
     expect(run.offer).toHaveLength(3);
     expect(run.shop).toHaveLength(4);
     expect(restoreRun(v1('reward'))).toEqual(run);
@@ -202,15 +230,178 @@ describe('saved runs', () => {
   });
 
   it('upgrade a version 1 save between battles', () => {
-    expect(restoreRun(v1('battle'))).toMatchObject({ version: 2, status: 'battle', shop: [], crowns: 0 });
+    expect(restoreRun(v1('battle'))).toMatchObject({ version: 3, status: 'battle', shop: [], crowns: 0, vow: null, veteran: null });
   });
 
   it('ignore finished, unknown or broken saves', () => {
     expect(restoreRun(v1('won'))).toBeNull();
-    expect(restoreRun({ ...v1('battle'), version: 3 })).toBeNull();
+    expect(restoreRun({ ...v1('battle'), version: 99 })).toBeNull();
     expect(restoreRun(null)).toBeNull();
     expect(restoreRun('nonsense')).toBeNull();
     const current = finishBattle(newRun(3), true, 20);
     expect(restoreRun(JSON.parse(JSON.stringify(current)))).toEqual(current);
+  });
+});
+
+const record = (kind: TowerKind, damage: number, kills: number, extra: Partial<TowerRecord> = {}): TowerRecord => ({
+  kind,
+  branch: null,
+  tier: 0,
+  damage,
+  kills,
+  sold: false,
+  ...extra,
+});
+const notes = (towers: TowerRecord[], extra: Partial<BattleNotes> = {}): BattleNotes => ({ ...NO_NOTES, towers, ...extra });
+const battleWith = (vow: VowId | null): RunState => marchOn(swearVow(takeFree(finishBattle(newRun(5), true, 20), 0), vow));
+
+describe('vows', () => {
+  it('can be sworn, changed and withdrawn on the reward screen only', () => {
+    const run = atReward({});
+    const sworn = swearVow(run, 'not-one-stone');
+    expect(sworn.vow).toBe('not-one-stone');
+    const changed = swearVow(sworn, 'third-bell');
+    expect(changed.vow).toBe('third-bell');
+    expect(swearVow(changed, 'third-bell').vow).toBeNull();
+    expect(swearVow(changed, null).vow).toBeNull();
+    const battle = newRun(1);
+    expect(swearVow(battle, 'bare-walls')).toBe(battle);
+    expect(swearVow(run, 'oath-of-silence' as VowId)).toBe(run);
+  });
+
+  it('carry Not One Stone into the next battle and judge it there', () => {
+    const run = battleWith('not-one-stone');
+    expect(run).toMatchObject({ status: 'battle', battle: 1, vow: 'not-one-stone' });
+    const kept = finishBattle(run, true, run.lives);
+    expect(kept.earned).toMatchObject({ vow: { id: 'not-one-stone', kept: true, crowns: 3 }, total: 8 });
+    expect(kept.vow).toBeNull();
+  });
+
+  it('charge for a broken Not One Stone', () => {
+    const run = battleWith('not-one-stone');
+    const broken = finishBattle(run, true, run.lives - 1);
+    expect(broken.earned).toMatchObject({ livesKept: 1, vow: { id: 'not-one-stone', kept: false, crowns: -2 }, total: 2 });
+  });
+
+  it('cap the towers only during the battle sworn on Bare Walls', () => {
+    const atScreen = swearVow(takeFree(finishBattle(newRun(5), true, 20), 0), 'bare-walls');
+    expect(loadoutFor(atScreen).maxTowers).toBeUndefined();
+    const battle = marchOn(atScreen);
+    expect(loadoutFor(battle).maxTowers).toBe(7);
+    expect(loadoutFor(finishBattle(battle, true, battle.lives, 0, notes([], { peakTowers: 6 }))).maxTowers).toBeUndefined();
+    expect(loadoutFor(newRun(5)).maxTowers).toBeUndefined();
+  });
+});
+
+describe('crowns in battle', () => {
+  it('deduct what was spent and report it', () => {
+    const run = finishBattle({ ...newRun(2), crowns: 5 }, true, 20, 0, notes([], { crownsSpent: 3 }));
+    expect(run.earned).toMatchObject({ spent: 3, total: 5 });
+    expect(run.carried).toBe(2);
+    expect(run.crowns).toBe(7);
+  });
+
+  it('never spend more than the purse', () => {
+    const run = finishBattle({ ...newRun(2), crowns: 5 }, true, 20, 0, notes([], { crownsSpent: 9 }));
+    expect(run.earned!.spent).toBe(5);
+    expect(run.carried).toBe(0);
+    expect(run.crowns).toBe(5);
+  });
+
+  it('pass the purse into the battle', () => {
+    expect(loadoutFor({ ...newRun(1), crowns: 4 }).crowns).toBe(4);
+  });
+});
+
+describe('veterans', () => {
+  const longbow = record('watchtower', 900, 30, { branch: 0, tier: 2 });
+  const scattershot = record('bombard', 2400, 19, { branch: 1, tier: 2 });
+
+  it('offer the tower that dealt the most damage, back at base rank', () => {
+    const run = finishBattle(newRun(5), true, 20, 0, notes([longbow, scattershot, record('frost', 300, 2)]));
+    expect(run.veteran).toEqual({ kind: 'bombard', branch: 1, tier: 0, kills: 19, from: 'ashford', enlisted: true });
+  });
+
+  it('skip sold and support towers, and offer nothing when no tower dealt damage', () => {
+    const picked = pickVeteran([record('bombard', 3000, 40, { sold: true }), record('banner', 0, 0), record('watchtower', 100, 3)], 'ashford');
+    expect(picked?.kind).toBe('watchtower');
+    expect(pickVeteran([record('banner', 0, 0)], 'ashford')).toBeNull();
+    expect(pickVeteran([], 'ashford')).toBeNull();
+  });
+
+  it('break damage ties by kills, then by build order', () => {
+    expect(pickVeteran([record('frost', 500, 4), record('watchtower', 500, 9)], 'x')?.kind).toBe('watchtower');
+    expect(pickVeteran([record('frost', 500, 4), record('watchtower', 500, 4)], 'x')?.kind).toBe('frost');
+  });
+
+  it('bring a never-ranked tower back at base rank on the first branch', () => {
+    expect(pickVeteran([record('watchtower', 400, 6)], 'riverbend')).toEqual({ kind: 'watchtower', branch: 0, tier: 0, kills: 6, from: 'riverbend', enlisted: true });
+  });
+
+  it('add up kills carried from earlier battles', () => {
+    expect(pickVeteran([record('watchtower', 400, 5, { carriedKills: 27, veteranOf: 'ashford' })], 'riverbend')?.kills).toBe(32);
+  });
+
+  it('can be left behind or enlisted, and march with the order', () => {
+    const run = takeFree(finishBattle(newRun(5), true, 20, 0, notes([scattershot])), 0);
+    expect(loadoutFor(run).veteran).toBeUndefined();
+    expect(marchOn(enlistVeteran(run, false)).veteran).toBeNull();
+    const battle = marchOn(enlistVeteran(enlistVeteran(run, false), true));
+    expect(battle.veteran).toMatchObject({ kind: 'bombard', enlisted: true });
+    expect(loadoutFor(battle).veteran).toEqual({ kind: 'bombard', branch: 1, tier: 0, kills: 19, from: 'ashford' });
+    const fresh = newRun(5);
+    expect(enlistVeteran(fresh, true)).toBe(fresh);
+    const none = atReward({ veteran: null });
+    expect(enlistVeteran(none, true)).toBe(none);
+  });
+
+  it('are not offered after the final battle or a defeat', () => {
+    const last = winThrough(newRun(4), RUN_LENGTH - 1);
+    expect(finishBattle(last, true, 5, 0, notes([scattershot])).veteran).toBeNull();
+    expect(finishBattle(newRun(4), false, 0, 0, notes([scattershot])).veteran).toBeNull();
+  });
+
+  it('leave the offer and shop untouched', () => {
+    const plain = finishBattle(newRun(7), true, 20);
+    const noted = finishBattle(newRun(7), true, 20, 0, notes([longbow, scattershot], { peakTowers: 9 }));
+    expect(noted.offer).toEqual(plain.offer);
+    expect(noted.shop).toEqual(plain.shop);
+  });
+});
+
+describe('saved runs from stage 2', () => {
+  const withVeteran = () => finishBattle(newRun(3), true, 20, 0, notes([record('bombard', 800, 11, { branch: 0, tier: 1 })]));
+
+  it('upgrade a version 2 save with no vow, no Veteran and nothing spent', () => {
+    const { vow: _v, veteran: _vt, earned, ...rest } = finishBattle(newRun(3), true, 18, 3);
+    const { vow: _ev, spent: _es, ...oldEarned } = earned!;
+    const v2 = JSON.parse(JSON.stringify({ ...rest, version: 2, earned: oldEarned }));
+    const run = restoreRun(v2)!;
+    expect(run).toMatchObject({ version: 3, status: 'reward', vow: null, veteran: null, lives: 18 });
+    expect(run.earned).toEqual({ ...oldEarned, vow: null, spent: 0 });
+    expect(restoreRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+  });
+
+  it('keep a sworn vow and an offered Veteran through a round trip', () => {
+    const run = swearVow(withVeteran(), 'third-bell');
+    expect(run.veteran).not.toBeNull();
+    expect(restoreRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+  });
+
+  it('drop an unknown vow and a malformed or unowned Veteran', () => {
+    const run = withVeteran();
+    const vet = run.veteran!;
+    expect(restoreRun({ ...run, vow: 'oath-of-silence' })!.vow).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, kind: 'catapult' } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, kind: 'frost' } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, tier: '1' } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, tier: 1, branch: 5 } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, tier: 3 } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, tier: 0.5 } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, kills: -1 } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: { ...vet, from: 7 } })!.veteran).toBeNull();
+    expect(restoreRun({ ...run, veteran: 'bombard' })!.veteran).toBeNull();
+    const { enlisted: _e, ...unmarked } = vet;
+    expect(restoreRun({ ...run, veteran: unmarked })!.veteran).toEqual({ ...vet, enlisted: true });
   });
 });

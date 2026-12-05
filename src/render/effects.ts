@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { seededRandom } from '../sim/math';
 import { FROST_GLOW } from './palette';
 import { isTouchDevice } from './stage';
 
@@ -11,6 +12,10 @@ const FLASH_GROW = 0.06;
 const FLASH_LIFE = 0.18;
 const SCORCH_CAP = 24;
 const SCORCH_LIFE = 2.5;
+const CRATER_CAP = 16;
+const CRATER_FADE = 0.6;
+const CRATER_POP = 0.15;
+const CRATER_PIT_SCALE = 0.8;
 const ARROW_CAP = 96;
 const ARROW_FLIGHT = 0.35;
 const ARROW_STICK = 1.4;
@@ -25,7 +30,7 @@ const FLOAT_MERGE_DISTANCE = 0.9;
 const FIREWORK_COLORS = [0xe2b33c, 0xf4efe2, 0x6f8fe0] as const;
 const PARTICLE_DENSITY = isTouchDevice() ? 0.6 : 1;
 
-export type FloatVariant = 'gold' | 'loss' | 'glance';
+export type FloatVariant = 'gold' | 'loss' | 'glance' | 'honour';
 
 const particles = (count: number) => (count > 0 ? Math.max(1, Math.round(count * PARTICLE_DENSITY)) : 0);
 
@@ -40,6 +45,8 @@ const UNIT_SCALE = new THREE.Vector3(1, 1, 1);
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 const WHITE = new THREE.Color(0xffffff);
 const SCORCH_DARK = new THREE.Color(0x3a2c20);
+const CRATER_DUST = new THREE.Color(0xc99d5e);
+const CRATER_PIT = new THREE.Color(0x4a3829);
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const debrisGeometry = new THREE.BoxGeometry(0.07, 0.07, 0.07);
@@ -227,6 +234,17 @@ interface Scorch {
   age: number;
 }
 
+interface CraterMark {
+  x: number;
+  z: number;
+  radius: number;
+  spin: number;
+  age: number;
+  duration: number;
+}
+
+export type CraterLayer = 'dust' | 'pit';
+
 interface FloatLabel {
   el: HTMLDivElement;
   active: boolean;
@@ -251,6 +269,10 @@ export class Effects {
   private readonly scorchMesh: THREE.InstancedMesh;
   private readonly scorches: Scorch[] = [];
   private scorchCursor = 0;
+  private readonly craterDust: THREE.InstancedMesh;
+  private readonly craterPit: THREE.InstancedMesh;
+  private readonly craters: CraterMark[] = [];
+  private craterCursor = 0;
   private readonly arrowMesh: THREE.InstancedMesh;
   private readonly arrows: FallingArrow[] = [];
   private arrowCursor = 0;
@@ -308,24 +330,18 @@ export class Effects {
       this.flashes.push({ mesh, material, radius: 1, age: 0 });
     }
 
-    this.scorchMesh = new THREE.InstancedMesh(
-      scorchGeometry,
-      new THREE.MeshBasicMaterial({
-        map: scorchTexture(),
-        transparent: true,
-        premultipliedAlpha: true,
-        blending: THREE.MultiplyBlending,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        fog: false,
-        toneMapped: false,
-      }),
-      SCORCH_CAP,
-    );
+    this.scorchMesh = new THREE.InstancedMesh(scorchGeometry, decalMaterial(scorchTexture()), SCORCH_CAP);
     this.initInstances(this.scorchMesh, true);
     this.scorchMesh.renderOrder = 1;
     for (let i = 0; i < SCORCH_CAP; i++) this.scorches.push({ age: SCORCH_LIFE });
+
+    this.craterDust = new THREE.InstancedMesh(scorchGeometry, decalMaterial(craterTexture('dust')), CRATER_CAP);
+    this.craterPit = new THREE.InstancedMesh(scorchGeometry, decalMaterial(craterTexture('pit')), CRATER_CAP);
+    this.initInstances(this.craterDust, true);
+    this.initInstances(this.craterPit, true);
+    this.craterDust.renderOrder = 1;
+    this.craterPit.renderOrder = 2;
+    for (let i = 0; i < CRATER_CAP; i++) this.craters.push({ x: 0, z: 0, radius: 0, spin: 0, age: 0, duration: 0 });
 
     this.arrowMesh = new THREE.InstancedMesh(arrowGeometry, new THREE.MeshStandardMaterial({ color: 0x5a3d27 }), ARROW_CAP);
     this.initInstances(this.arrowMesh, false);
@@ -524,6 +540,14 @@ export class Effects {
     this.burst(x, 1.2, z, 0xa9a49a, 20, 2);
   }
 
+  crater(x: number, z: number, radius: number, duration: number): void {
+    const mark = this.craters[this.craterCursor];
+    this.craterCursor = (this.craterCursor + 1) % CRATER_CAP;
+    Object.assign(mark, { x, z, radius, duration, age: 0, spin: Math.random() * Math.PI * 2 });
+    this.craterDust.visible = true;
+    this.craterPit.visible = true;
+  }
+
   floatText(x: number, y: number, z: number, text: string, variant: FloatVariant): void {
     const value = Number(text.replace(/[^0-9]/g, ''));
     if (variant === 'gold') {
@@ -556,6 +580,7 @@ export class Effects {
     this.updateRings(simDt);
     this.updateFlashes(simDt);
     this.updateScorches(simDt);
+    this.updateCraters(simDt);
     this.updateArrows(simDt);
     this.updateFrostWave(simDt);
     this.updateFloats(realDt);
@@ -572,6 +597,13 @@ export class Effects {
     this.scorchMesh.instanceMatrix.needsUpdate = true;
     this.scorchCursor = 0;
     this.scorchMesh.visible = false;
+    for (const mark of this.craters) mark.age = mark.duration;
+    for (const layer of [this.craterDust, this.craterPit]) {
+      for (let i = 0; i < CRATER_CAP; i++) layer.setMatrixAt(i, HIDDEN);
+      layer.instanceMatrix.needsUpdate = true;
+      layer.visible = false;
+    }
+    this.craterCursor = 0;
     for (const arrow of this.arrows) arrow.active = false;
     this.arrowMesh.visible = false;
     this.frostWaveAge = FROST_WAVE_TIME;
@@ -720,6 +752,40 @@ export class Effects {
     this.scorchMesh.visible = active > 0;
   }
 
+  private updateCraters(dt: number): void {
+    if (!this.craterDust.visible) return;
+    let active = 0;
+    for (let i = 0; i < CRATER_CAP; i++) {
+      const mark = this.craters[i];
+      if (mark.age >= mark.duration) continue;
+      mark.age += dt;
+      if (mark.age >= mark.duration) {
+        this.craterDust.setMatrixAt(i, HIDDEN);
+        this.craterPit.setMatrixAt(i, HIDDEN);
+        continue;
+      }
+      active++;
+      const size = mark.radius * (0.8 + 0.2 * easeOutCubic(Math.min(1, mark.age / CRATER_POP)));
+      const strength = Math.min(1, (mark.duration - mark.age) / CRATER_FADE);
+      dummy.rotation.set(0, mark.spin, 0);
+      dummy.position.set(mark.x, 0.023, mark.z);
+      dummy.scale.setScalar(size);
+      dummy.updateMatrix();
+      this.craterDust.setMatrixAt(i, dummy.matrix);
+      this.craterDust.setColorAt(i, scratchColor.copy(WHITE).lerp(CRATER_DUST, strength));
+      dummy.position.y = 0.025;
+      dummy.scale.setScalar(size * CRATER_PIT_SCALE);
+      dummy.updateMatrix();
+      this.craterPit.setMatrixAt(i, dummy.matrix);
+      this.craterPit.setColorAt(i, scratchColor.copy(WHITE).lerp(CRATER_PIT, strength));
+    }
+    for (const layer of [this.craterDust, this.craterPit]) {
+      layer.instanceMatrix.needsUpdate = true;
+      layer.instanceColor!.needsUpdate = true;
+      layer.visible = active > 0;
+    }
+  }
+
   private updateArrows(dt: number): void {
     if (!this.arrowMesh.visible) return;
     let active = 0;
@@ -824,6 +890,88 @@ export class Effects {
 function frostFrontTime(distance: number): number {
   const reach = Math.min(1, Math.max(0, (distance - 1) / (FROST_WAVE_RADIUS - 1)));
   return FROST_WAVE_TIME * (1 - Math.sqrt(1 - reach));
+}
+
+export function decalMaterial(map: THREE.Texture): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    map,
+    transparent: true,
+    premultipliedAlpha: true,
+    blending: THREE.MultiplyBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    fog: false,
+    toneMapped: false,
+  });
+}
+
+const craterTextures = new Map<CraterLayer, THREE.CanvasTexture>();
+
+export function craterTexture(layer: CraterLayer): THREE.CanvasTexture {
+  let texture = craterTextures.get(layer);
+  if (!texture) {
+    texture = new THREE.CanvasTexture(layer === 'dust' ? paintCraterDust() : paintCraterPit());
+    craterTextures.set(layer, texture);
+  }
+  return texture;
+}
+
+const white = (alpha: number) => `rgba(255,255,255,${alpha})`;
+
+function decalCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  return [canvas, canvas.getContext('2d')!];
+}
+
+function paintCraterDust(): HTMLCanvasElement {
+  const size = 128;
+  const c = size / 2;
+  const [canvas, ctx] = decalCanvas(size);
+  const rng = seededRandom(7);
+  const haze = ctx.createRadialGradient(c, c, 0, c, c, c);
+  haze.addColorStop(0, white(0.75));
+  haze.addColorStop(0.55, white(0.5));
+  haze.addColorStop(1, white(0));
+  ctx.fillStyle = haze;
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 26; i++) {
+    const angle = rng() * Math.PI * 2;
+    const reach = c * (0.35 + rng() * 0.5);
+    const r = 5 + rng() * 9;
+    ctx.fillStyle = white(0.12 + rng() * 0.16);
+    ctx.beginPath();
+    ctx.ellipse(c + Math.cos(angle) * reach, c + Math.sin(angle) * reach, r * 1.6, r, angle, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return canvas;
+}
+
+function paintCraterPit(): HTMLCanvasElement {
+  const size = 128;
+  const c = size / 2;
+  const [canvas, ctx] = decalCanvas(size);
+  const rng = seededRandom(19);
+  const bowl = ctx.createRadialGradient(c, c, 0, c, c, c);
+  bowl.addColorStop(0, white(0.55));
+  bowl.addColorStop(0.42, white(0.4));
+  bowl.addColorStop(0.56, white(0.95));
+  bowl.addColorStop(0.68, white(0.8));
+  bowl.addColorStop(0.8, white(0));
+  ctx.fillStyle = bowl;
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 30; i++) {
+    const angle = rng() * Math.PI * 2;
+    const reach = c * (0.62 + rng() * 0.34);
+    const r = 1.2 + rng() * 2.8;
+    ctx.fillStyle = white(0.65 + rng() * 0.35);
+    ctx.beginPath();
+    ctx.arc(c + Math.cos(angle) * reach, c + Math.sin(angle) * reach, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return canvas;
 }
 
 function scorchTexture(): THREE.CanvasTexture {

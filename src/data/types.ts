@@ -78,6 +78,7 @@ export interface AbilitySpec {
   damage?: number;
   delay?: number;
   slow?: Slow;
+  charges?: number;
 }
 
 export interface WaveGroup {
@@ -139,12 +140,53 @@ export interface KingdomEffect {
 
 export type BoonScope = { tower: TowerKind } | { category: TowerCategory } | { allTowers: true } | { ability: AbilityKind } | { anyAbility: true } | { kingdom: true };
 
+export interface RuleEffect {
+  chilledArrowDamage?: number;
+  chilledShellDamage?: number;
+  alarmRate?: number;
+  loneRange?: number;
+  beaconChain?: number;
+  sellRefund?: number;
+  volleyCharges?: number;
+  knightRansom?: number;
+  bannerBounty?: number;
+}
+
+export interface BoonRequirement {
+  towers?: TowerKind[];
+  abilities?: AbilityKind[];
+}
+
+export type Tincture = 'or' | 'argent' | 'gules' | 'azure' | 'sable' | 'vert';
+
+export type ChargeKind =
+  | 'arrow' | 'grenade' | 'snowflake' | 'pennon'
+  | 'tower' | 'sword' | 'key' | 'roundel' | 'purse' | 'portcullis' | 'horseshoe' | 'sheaf' | 'estoile'
+  | 'bell' | 'sun' | 'hammer' | 'quiver' | 'fetterlock'
+  | 'mullet';
+
+export type HonourKind = 'marksman' | 'sapper' | 'winter' | 'steward';
+
+export type HonourEmblem = 'pheon' | 'mattock' | 'icicles' | 'staff';
+
+export interface HonourSpec {
+  kind: HonourKind;
+  name: string;
+  category: TowerCategory;
+  rule: string;
+  short: string;
+  emblem: HonourEmblem;
+}
+
 export interface BoonSpec {
   id: string;
   name: string;
   description: string;
   scope: BoonScope;
+  charge: ChargeKind;
   tower?: TowerEffect;
   kingdom?: KingdomEffect;
+  rules?: RuleEffect;
+  requires?: BoonRequirement;
   repeatable?: boolean;
 }

@@ -1,4 +1,7 @@
+import { HONOURS } from './data/honours';
 import { rankName } from './data/towers';
+import { armsOf } from './heraldry/arms';
+import { blazonOf } from './heraldry/blazon';
 import type { RunState } from './run';
 import { seedName } from './seedWords';
 import type { GameStats, TowerRecord } from './sim/entities';
@@ -14,6 +17,11 @@ export function runSummary(run: RunState, last?: LastBattle): string {
   const parts = [GAME_TITLE, seedName(run.seed), outcomeOf(run, last)];
   const top = last && topTower(last.stats);
   if (top) parts.push(`${rankName(top.kind, top.branch, top.tier)}, ${plural(top.kills, 'kill')}`);
+  if (run.boons.length > 0) {
+    const arms = armsOf(run.boons);
+    parts.push(blazonOf(arms));
+    if (arms.honours.length) parts.push(arms.honours.map((h) => HONOURS[h].name).join(', '));
+  }
   return parts.join(' · ');
 }
 

@@ -20,6 +20,9 @@ function statsWith(...records: Partial<TowerRecord>[]): GameStats {
     goldEarned: 0,
     goldSpent: 0,
     earlyCalls: 0,
+    boonGains: {},
+    honours: { marksman: 0, sapper: 0, winter: 0, steward: 0 },
+    peakTowers: 0,
   };
 }
 
@@ -56,6 +59,16 @@ describe('run summary', () => {
     const lost = { ...finishBattle(newRun(1_500_000_000), false, 0) };
     expect(runSummary(lost)).toBe('Kingdoms Under Siege · 1500000000 · fell at battle 1');
     expect(runSummary(lost, { stats: statsWith({}), wave: 3 })).toBe('Kingdoms Under Siege · 1500000000 · fell at battle 1, wave 3');
+  });
+
+  it('adds the arms and Honours', () => {
+    const run = { ...finishBattle(newRun(seed), false, 0), boons: ['fletchers', 'keen-eyes', 'quick-hands', 'masons'] };
+    expect(runSummary(run, { stats, wave: 8 })).toBe(
+      'Kingdoms Under Siege · Amber-Heron-Ford · fell at battle 1, wave 8 · Longbow II, 27 kills · Azure, three arrows Or, on a chief Gules a tower Argent · Marksman’s Honour',
+    );
+    const twoHonours = { ...run, boons: ['fletchers', 'keen-eyes', 'quick-hands', 'black-powder', 'wide-blast', 'shatter'] };
+    expect(runSummary(twoHonours)).toMatch(/ · Marksman’s Honour, Sapper’s Honour$/);
+    expect(runSummary({ ...run, boons: ['masons'] })).toBe('Kingdoms Under Siege · Amber-Heron-Ford · fell at battle 1 · Azure, a mullet Or, on a chief Gules a tower Argent');
   });
 
   it('breaks ties in kills by damage and uses singulars', () => {

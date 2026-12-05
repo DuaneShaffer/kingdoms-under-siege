@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import type { EnemyKind, ProjectileKind, TowerKind } from '../data/types';
-import { createEnemyModel, createProjectileModel, createTowerModel } from './models';
+import { craterTexture, decalMaterial } from './effects';
+import { createEnemyModel, createProjectileModel, createTowerModel, towerLivery } from './models';
+import { armsFlagMaterial } from './world';
 
 const ENEMY_KINDS: readonly EnemyKind[] = ['goblin', 'wolf', 'orc', 'shaman', 'harpy', 'knight'];
 const TOWER_KINDS: readonly TowerKind[] = ['watchtower', 'bombard', 'frost', 'banner'];
 const PROJECTILE_KINDS: readonly ProjectileKind[] = ['arrow', 'shell', 'frost'];
+const SAMPLE_LIVERY = towerLivery({ colour: 'azure', metal: 'or', chief: null });
 const TOWER_FORMS: readonly [number | null, number][] = [
   [null, 0],
   [0, 1],
@@ -32,7 +35,11 @@ export function buildPrewarm(): THREE.Group {
     for (const [branch, tier] of TOWER_FORMS) group.add(createTowerModel(kind, branch, tier).root);
     group.add(ghostCopy(kind));
   }
+  group.add(createTowerModel('watchtower', null, 0, SAMPLE_LIVERY).root, createTowerModel('banner', null, 0, SAMPLE_LIVERY).root);
   for (const kind of PROJECTILE_KINDS) group.add(createProjectileModel(kind).object);
+  const crater = new THREE.InstancedMesh(new THREE.PlaneGeometry(), decalMaterial(craterTexture('pit')), 1);
+  crater.setColorAt(0, new THREE.Color(0xffffff));
+  group.add(crater, new THREE.Mesh(new THREE.PlaneGeometry(), armsFlagMaterial()));
   group.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })));
   return group;
 }

@@ -1,4 +1,5 @@
 import '@fontsource/alegreya/500.css';
+import '@fontsource/alegreya/400-italic.css';
 import '@fontsource/alegreya/700.css';
 import '@fontsource/alegreya/700-italic.css';
 import '@fontsource/alegreya-sans/400.css';
@@ -12,17 +13,41 @@ import { ABILITY_ORDER } from './data/abilities';
 import { ENEMIES, PLATE_ARMOR } from './data/enemies';
 import { LEVELS } from './data/levels';
 import { TOWER_ORDER, TOWERS } from './data/towers';
-import type { AbilityKind, EnemyKind, TargetMode, TowerKind } from './data/types';
-import { buy, canBuy, canReroll, describeReward, finishBattle, isRunOver, levelFor, loadoutFor, marchOn, newRun, reroll, rerollCost, RUN_LIVES, type RunState, takeFree } from './run';
-import { RunStore } from './runStore';
+import { MARKSMAN_MULTIPLIER } from './data/honours';
+import type { AbilityKind, EnemyKind, HonourKind, TargetMode, TowerKind } from './data/types';
+import { type Arms, armsOf, liveryOf } from './heraldry/arms';
+import {
+  buy,
+  canBuy,
+  canReroll,
+  describeReward,
+  enlistVeteran,
+  finishBattle,
+  isRunOver,
+  levelFor,
+  loadoutFor,
+  marchOn,
+  newRun,
+  notesFrom,
+  reroll,
+  rerollCost,
+  RUN_LIVES,
+  type RunState,
+  swearVow,
+  takeFree,
+} from './run';
+import { lastWin, RunStore } from './runStore';
 import { runSummary } from './runSummary';
 import { dailySeed, randomSeed, seedFromQuery } from './seedWords';
 import type { GameEvent } from './sim/entities';
-import { Game, PLACEMENT_MESSAGES } from './sim/game';
+import { Game, LEVY_CROWNS, MUSTER_CROWNS, PLACEMENT_MESSAGES } from './sim/game';
+import { honoursOf } from './sim/loadout';
+import { VOWS, type VowId } from './vows';
 import { CameraRig, CLICK_SLOP, isTyping, TOUCH_SLOP } from './render/cameraRig';
 import { Effects } from './render/effects';
 import { FlightPath } from './render/flyover';
 import { PlacementGhost } from './render/ghost';
+import { towerLivery } from './render/models';
 import { buildPrewarm } from './render/prewarm';
 import {
   canonicalTier,
@@ -41,7 +66,7 @@ import {
 } from './render/quality';
 import { createStage, deviceLimits, isTouchDevice } from './render/stage';
 import { EntityViews, FLY_HEIGHT } from './render/views';
-import { buildWorld, disposeWorld } from './render/world';
+import { buildWorld, type World } from './render/world';
 import * as C from './render/palette';
 import { createDebugPanel } from './ui/debug';
 import { ABILITY_KEYS, Hud, type HudState, MARK_KEY, MARK_NAME, SPEEDS, UPGRADE_KEYS } from './ui/hud';
@@ -69,6 +94,9 @@ const MARK_PICK_PX = 36;
 const TOUCH_MARK_PICK_PX = 52;
 const AUTO_START_DELAY = 4;
 const MAX_GLANCE_FLOATS = 4;
+const MAX_HONOUR_FLOATS = 6;
+const TARRED_BURST = 0xe0782a;
+const TARRED_SPARKS = 0xffa64a;
 const ARMOR_LESSON_KEY = 'kus.lesson.armor';
 const MAX_SHOWN_SEED_CHARS = 40;
 const AUTO_START_STORAGE_KEY = 'kus-autostart';
@@ -100,6 +128,8 @@ let game = new Game(run ? levelFor(run) : LEVELS[0], run ? loadoutFor(run) : und
 const stage = createStage(sceneHost, Math.max(HALF_WIDTH, HALF_DEPTH) + 4);
 let world = buildWorld(game);
 stage.scene.add(world.group);
+const worlds = new Map<string, World>([[world.levelId, world]]);
+const freshWorlds = new WeakSet<World>();
 const prewarm = buildPrewarm();
 const rig = new CameraRig(stage.camera, stage.renderer.domElement, HALF_WIDTH, HALF_DEPTH);
 const views = new EntityViews(stage.scene, stage.camera, game);
@@ -115,6 +145,7 @@ const battleDefaults = (): Omit<HudState, Preferences> => ({
   paused: false,
   speed: 1,
   autoStartLeft: null,
+  veteranArmed: false,
 });
 const SHAKE_STORAGE_KEY = 'kus-shake';
 const state: HudState = {
@@ -154,6 +185,7 @@ let pickDirty = false;
 let hoverTowerId: number | null = null;
 let frameCount = 0;
 let glanceFloats = 0;
+let honourFloats = 0;
 let surveyedPaces: number | null = null;
 let armorTaught = localStorage.getItem(ARMOR_LESSON_KEY) !== null;
 let linkedSeed = seedFromQuery(location.search);
@@ -201,16 +233,24 @@ const hud = new Hud({
   openMenu: () => openMenu(),
   closeMenu: () => closeMenu(),
   cancel: () => cancel(),
+  levy: () => levy(),
+  musterReserves: () => musterReserves(),
+  toggleVeteran: () => toggleVeteran(),
+  swearVow: (id) => swearVowChoice(id),
+  enlistVeteran: (on) => enlistVeteranChoice(on),
 });
 
 function loadBattle(current: RunState, firstVisit = false): void {
   const level = levelFor(current);
   game = new Game(level, loadoutFor(current));
   swapWorld();
+  const arms = armsFor(game.loadout.boons);
+  world.setArms(arms);
   world.setClearings(game.towers);
   stage.setLighting(level.lighting);
   views.reset(game);
   effects.clear();
+  ghost.setLivery(towerLivery(arms && liveryOf(arms)));
   ghost.hide();
   rig.reset();
   if (firstVisit) rig.flyOver(new FlightPath(game.routes));
@@ -223,6 +263,7 @@ function loadBattle(current: RunState, firstVisit = false): void {
   castleTime = 0;
   hoverTowerId = null;
   glanceFloats = 0;
+  honourFloats = 0;
   hud.setFallen(false);
   hud.setCursorHint(null);
   showTouchHint(null);
@@ -233,12 +274,29 @@ function loadBattle(current: RunState, firstVisit = false): void {
   governor.hold(performance.now());
 }
 
+function worldFor(g: Game): World {
+  let found = worlds.get(g.level.id);
+  if (!found) {
+    found = buildWorld(g);
+    worlds.set(g.level.id, found);
+    freshWorlds.add(found);
+  }
+  return found;
+}
+
 function swapWorld(): void {
-  const old = world;
-  world = buildWorld(game);
-  stage.scene.add(world.group);
-  stage.renderer.compile(world.group, stage.camera, stage.scene);
-  disposeWorld(old);
+  const next = worldFor(game);
+  if (next !== world) {
+    world.group.removeFromParent();
+    stage.scene.add(next.group);
+    world = next;
+  }
+  world.reset();
+  if (freshWorlds.delete(world)) stage.renderer.compile(world.group, stage.camera, stage.scene);
+}
+
+function armsFor(boons: readonly string[] | undefined): Arms | null {
+  return boons?.length ? armsOf(boons) : null;
 }
 
 function beginRun(seed = randomSeed()): void {
@@ -291,10 +349,23 @@ function takeFreeReward(index: number): void {
   }
   const next = takeFree(run, index);
   if (next === run) return;
+  const gained = honoursGained(run, next);
   run = next;
   store.save(run);
   audio.play('upgrade');
   hud.updateReward(run, `Took ${describeReward(run.offer[index]).name}.`);
+  announceHonour(gained);
+}
+
+function honoursGained(before: RunState, after: RunState): HonourKind[] {
+  const held = honoursOf(before.boons);
+  return honoursOf(after.boons).filter((h) => !held.includes(h));
+}
+
+function announceHonour(gained: HonourKind[]): void {
+  if (!gained.length) return;
+  hud.honourGained(gained[0]);
+  audio.play('honour');
 }
 
 function buyItem(index: number): void {
@@ -312,10 +383,33 @@ function buyItem(index: number): void {
     hud.denyPurchase(index, `${name} costs ${countCrowns(item.price)}. You have ${run.crowns}.`);
     return;
   }
-  run = buy(run, index);
+  const next = buy(run, index);
+  const gained = honoursGained(run, next);
+  run = next;
   store.save(run);
   audio.play('coin');
   hud.updateReward(run, `Bought ${name} for ${countCrowns(item.price)}.`);
+  announceHonour(gained);
+}
+
+function swearVowChoice(id: VowId | null): void {
+  if (!rewardScreenReady() || !run) return;
+  const next = swearVow(run, id);
+  if (next === run) return;
+  run = next;
+  store.save(run);
+  audio.play(run.vow ? 'upgrade' : 'sell');
+  hud.updateReward(run, run.vow ? `Sworn: ${VOWS[run.vow].name}.` : 'You march without a vow.');
+}
+
+function enlistVeteranChoice(on: boolean): void {
+  if (!rewardScreenReady() || !run) return;
+  const next = enlistVeteran(run, on);
+  if (next === run) return;
+  run = next;
+  store.save(run);
+  audio.play(on ? 'upgrade' : 'sell');
+  hud.updateReward(run, on ? 'Your Veteran marches with you.' : 'Your Veteran stays behind.');
 }
 
 function restock(): void {
@@ -358,6 +452,7 @@ function abandonRun(): void {
 function disarm(): void {
   state.buildKind = state.abilityKind = null;
   state.marking = false;
+  state.veteranArmed = false;
 }
 
 function showTitle(): void {
@@ -380,6 +475,7 @@ function prepareTitleScene(saved: RunState | null): void {
     swapWorld();
     views.reset(game);
   }
+  world.setArms(armsFor(saved?.boons) ?? armsFor(lastWin(store.records)?.boons));
   stage.setLighting(level.lighting);
   world.setClearings(game.towers);
   views.sync(0, 0, null, null);
@@ -388,8 +484,6 @@ function prepareTitleScene(saved: RunState | null): void {
   rig.reset();
   pendingEnding = null;
   castleFall = 0;
-  world.castle.rotation.z = 0;
-  world.castle.position.y = 0;
   hud.setFallen(false);
   hud.setCursorHint(null);
   showTouchHint(null);
@@ -406,7 +500,7 @@ function endBattle(won: boolean): void {
   state.autoStartLeft = null;
   state.selectedTowerId = null;
   if (!run) return;
-  run = finishBattle(run, won, game.lives, game.stats.earlyCalls);
+  run = finishBattle(run, won, game.lives, game.stats.earlyCalls, notesFrom(game));
   if (isRunOver(run)) store.end(run);
   else store.save(run);
   pendingEnding = { won, timer: won ? 1.8 : 2.2 };
@@ -494,7 +588,7 @@ function feedGovernor(interval: number, previousWorkMs: number, k: number, now: 
 function toggleBuild(kind: TowerKind): void {
   state.abilityKind = null;
   state.marking = false;
-  if (state.buildKind === kind) {
+  if (state.buildKind === kind && !state.veteranArmed) {
     state.buildKind = null;
     return;
   }
@@ -504,7 +598,56 @@ function toggleBuild(kind: TowerKind): void {
     return;
   }
   state.buildKind = kind;
+  state.veteranArmed = false;
   state.selectedTowerId = null;
+}
+
+function toggleVeteran(): void {
+  if (game.over || !game.veteran) return;
+  if (armedVeteran()) {
+    state.buildKind = null;
+    state.veteranArmed = false;
+    return;
+  }
+  state.buildKind = game.veteran.kind;
+  state.veteranArmed = true;
+  state.abilityKind = null;
+  state.marking = false;
+  state.selectedTowerId = null;
+}
+
+function armedVeteran(): boolean {
+  return state.veteranArmed && !!game.veteran && state.buildKind === game.veteran.kind;
+}
+
+function levy(): void {
+  if (game.over) return;
+  if (game.levy()) {
+    hud.closeTreasury();
+    return;
+  }
+  audio.play('deny');
+  hud.toast(game.crownsLeft < LEVY_CROWNS ? 'The treasury is empty.' : 'Every levy is raised this battle.', 'warning');
+}
+
+function levyToast(gold: number, leviesLeft: number): void {
+  const affordable = Math.min(leviesLeft, Math.floor(game.crownsLeft / LEVY_CROWNS));
+  hud.toast(`The levy answers: +${gold} gold.${affordable > 0 ? ` ${affordable} more this battle.` : ''}`);
+}
+
+function musterReserves(): void {
+  if (game.over) return;
+  if (game.musterReserves()) {
+    hud.closeTreasury();
+    return;
+  }
+  audio.play('deny');
+  const reason = !game.loadout.abilities.length
+    ? 'You have no abilities to muster.'
+    : game.crownsLeft < MUSTER_CROWNS
+      ? `Muster needs ${MUSTER_CROWNS} Crowns.`
+      : 'Every ability is already ready.';
+  hud.toast(reason, 'warning');
 }
 
 function selectAbility(kind: AbilityKind): void {
@@ -515,6 +658,7 @@ function selectAbility(kind: AbilityKind): void {
     return;
   }
   state.buildKind = null;
+  state.veteranArmed = false;
   state.marking = false;
   if (kind === 'freeze') {
     state.abilityKind = null;
@@ -549,6 +693,7 @@ function selectMark(): void {
   }
   if (hovered !== null && game.markEnemy(hovered)) return;
   state.buildKind = state.abilityKind = null;
+  state.veteranArmed = false;
   state.selectedTowerId = null;
   state.marking = true;
 }
@@ -629,8 +774,10 @@ function sellSelected(): void {
 function cancel(): void {
   if (state.marking) state.marking = false;
   else if (state.abilityKind) state.abilityKind = null;
-  else if (state.buildKind) state.buildKind = null;
-  else state.selectedTowerId = null;
+  else if (state.buildKind) {
+    state.buildKind = null;
+    state.veteranArmed = false;
+  } else state.selectedTowerId = null;
 }
 
 function onLeftClick(clientX: number, clientY: number, keepBuilding: boolean): void {
@@ -687,6 +834,7 @@ function fireAbility(kind: AbilityKind, x: number, z: number): void {
 }
 
 function placeTower(kind: TowerKind, x: number, z: number, keepBuilding: boolean): boolean {
+  if (armedVeteran()) return placeVeteran(x, z);
   const result = game.build(kind, x, z);
   if (typeof result === 'string') {
     audio.play('deny');
@@ -698,6 +846,22 @@ function placeTower(kind: TowerKind, x: number, z: number, keepBuilding: boolean
     state.buildKind = null;
     state.selectedTowerId = result.id;
   }
+  return true;
+}
+
+function placeVeteran(x: number, z: number): boolean {
+  const result = game.placeVeteran(x, z);
+  if (typeof result === 'string') {
+    audio.play('deny');
+    hud.toast(PLACEMENT_MESSAGES[result], 'warning');
+    return false;
+  }
+  state.buildKind = null;
+  state.veteranArmed = false;
+  if (!result) return false;
+  haptic(BUILD_HAPTIC_MS);
+  state.selectedTowerId = result.id;
+  hud.refreshArmory(game);
   return true;
 }
 
@@ -865,6 +1029,12 @@ window.addEventListener('keydown', (e) => {
     state.paused = !state.paused;
   } else if (e.code === 'KeyF') {
     state.speed = SPEEDS[(SPEEDS.indexOf(state.speed) + 1) % SPEEDS.length];
+  } else if (e.code === 'KeyG') {
+    levy();
+  } else if (e.code === 'KeyT') {
+    musterReserves();
+  } else if (e.code === 'KeyV') {
+    toggleVeteran();
   }
 });
 
@@ -874,7 +1044,9 @@ function isControl(el: Element | null): boolean {
 
 function onEscape(): void {
   if (hud.titleOpen || hud.endingOpen) return;
-  if (hud.menuOpen) {
+  if (hud.treasuryOpen) {
+    hud.closeTreasury();
+  } else if (hud.menuOpen) {
     closeMenu();
   } else if (!game.over) {
     if (state.buildKind || state.abilityKind || state.marking || state.selectedTowerId !== null) cancel();
@@ -909,18 +1081,51 @@ function handleEvent(event: GameEvent): void {
       views.flashEnemy(event.enemyId);
       const height = views.enemyHeight(event.enemyId);
       const pan = panAt(event.x, event.z);
+      const tarred = event.boost === 'tarred';
       if (event.glanced && event.projectile === 'arrow') noteGlance(event.enemyId, event.x, height, event.z);
+      if (event.honour === 'marksman') noteMarksman(event.x, height, event.z);
       const physical = event.projectile === 'arrow' || event.projectile === 'volley';
       if (physical && (game.findEnemy(event.enemyId)?.spec.armor ?? 0) >= PLATE_ARMOR) {
-        effects.sparks(event.x, height, event.z, 0xfff1c4, 3);
+        effects.sparks(event.x, height, event.z, tarred ? TARRED_SPARKS : 0xfff1c4, 3);
         audio.play('clink', pan);
         break;
       }
       audio.play('hit', pan);
       if (event.projectile === 'frost') effects.burst(event.x, height, event.z, C.FROST_GLOW, 4, 1.2);
-      if (event.projectile === 'arrow') effects.burst(event.x, height, event.z, 0xd9c6a0, 2, 1);
+      if (event.projectile === 'arrow') effects.burst(event.x, height, event.z, tarred ? TARRED_BURST : 0xd9c6a0, tarred ? 4 : 2, 1);
       break;
     }
+    case 'shattered': {
+      const height = views.enemyHeight(event.enemyId);
+      audio.play('shatter', panAt(event.x, event.z));
+      effects.burst(event.x, height, event.z, C.FROST_GLOW, 10, 2.6);
+      effects.shockwave(event.x, event.z, 0.6, C.FROST_GLOW, 0.3);
+      break;
+    }
+    case 'frozenSolid':
+      audio.play('frozen', panAt(event.x, event.z));
+      effects.burst(event.x, views.enemyHeight(event.enemyId), event.z, C.FROST_GLOW, 8, 1.4);
+      break;
+    case 'craterFormed':
+      effects.crater(event.x, event.z, event.radius, event.duration);
+      break;
+    case 'bellsRung':
+      if (!event.fresh) break;
+      audio.play('bells');
+      effects.shockwave(game.castle.x, game.castle.z, 3, C.OR, 0.6);
+      break;
+    case 'levied':
+      audio.play('coin');
+      effects.floatText(game.castle.x, 2.4, game.castle.z, `+${event.gold}`, 'gold');
+      levyToast(event.gold, event.leviesLeft);
+      break;
+    case 'reservesMustered':
+      audio.play('horn');
+      hud.toast('The reserves muster. Every ability is ready.');
+      break;
+    case 'veteranPlaced':
+      audio.play('upgrade');
+      break;
     case 'enemyKilled': {
       const { flying } = event;
       lastKill = { x: event.x, z: event.z };
@@ -1079,6 +1284,13 @@ function noteGlance(enemyId: number, x: number, height: number, z: number): void
   hud.lesson(game.findEnemy(enemyId)?.kind ?? 'knight', 'Plate turns light arrows.', `Upgrade a Watchtower to Longbow${bombard}.`);
 }
 
+function noteMarksman(x: number, height: number, z: number): void {
+  if (honourFloats >= MAX_HONOUR_FLOATS) return;
+  honourFloats++;
+  effects.floatText(x, height + 0.55, z, `×${MARKSMAN_MULTIPLIER}`, 'honour');
+  effects.sparks(x, height, z, C.OR, 4);
+}
+
 function updateMarking(): void {
   if (state.marking && (game.over || !game.markReady)) state.marking = false;
   const aim = state.marking && !usingTouch && pointer ? enemyAt(pointer.x, pointer.y, MARK_PICK_PX) : null;
@@ -1118,13 +1330,17 @@ function updateGhost(): void {
     return;
   }
   const p = game.snap(aim.x, aim.z);
-  const problem = game.placementProblem(state.buildKind, p.x, p.z);
+  const veteran = armedVeteran();
+  const problem = game.placementProblem(state.buildKind, p.x, p.z, veteran);
   const spec = TOWERS[state.buildKind];
+  const stats = (veteran && game.veteranStats()) || game.statsFor(state.buildKind, spec.stats);
+  const range = game.rangeAt(state.buildKind, p.x, p.z, stats);
   const survey = spec.projectile ? { routes: game.routes, roadWidth: game.level.roadWidth } : null;
-  surveyedPaces = ghost.show(state.buildKind, p.x, p.z, problem === null, game.statsFor(state.buildKind, spec.stats).range, survey);
-  const cost = `${game.costOf(state.buildKind)}g`;
+  surveyedPaces = ghost.show(state.buildKind, p.x, p.z, problem === null, range, survey);
+  const price = veteran ? 'Free · Veteran' : `${game.costOf(state.buildKind)}g`;
+  const alone = range > stats.range ? `alone, +${Math.round(game.rules.loneRange * 100)}% reach` : '';
   if (usingTouch) hud.setCursorHint(null);
-  else hud.setCursorHint(problem ? PLACEMENT_MESSAGES[problem] : [cost, coverage(surveyedPaces)].filter(Boolean).join(' · '), pointer?.x ?? 0, pointer?.y ?? 0, problem !== null);
+  else hud.setCursorHint(problem ? PLACEMENT_MESSAGES[problem] : [price, alone, coverage(surveyedPaces)].filter(Boolean).join(' · '), pointer?.x ?? 0, pointer?.y ?? 0, problem !== null);
   canvas.style.cursor = problem === null ? 'pointer' : 'not-allowed';
 }
 
@@ -1132,11 +1348,13 @@ function touchHintText(): string | null {
   if (state.marking) return 'Tap an enemy to mark it';
   if (state.abilityKind) return touchPreview ? 'Tap inside the circle to fire' : 'Tap the field to aim';
   if (!state.buildKind) return null;
-  if (!touchPreview) return 'Tap the field to place it';
-  const problem = game.placementProblem(state.buildKind, touchPreview.x, touchPreview.z);
+  const veteran = armedVeteran();
+  if (!touchPreview) return veteran ? 'Tap the field twice to place your Veteran' : 'Tap the field to place it';
+  const problem = game.placementProblem(state.buildKind, touchPreview.x, touchPreview.z, veteran);
   if (problem) return PLACEMENT_MESSAGES[problem];
   const covers = coverage(surveyedPaces);
-  return covers ? `${covers[0].toUpperCase()}${covers.slice(1)}. Tap again to build.` : 'Tap again to build here';
+  const again = veteran ? 'Tap again to place your Veteran' : 'Tap again to build';
+  return covers ? `${covers[0].toUpperCase()}${covers.slice(1)}. ${again}.` : `${again} here`;
 }
 
 function updateHover(): void {
@@ -1267,7 +1485,13 @@ function revealSelectedTower(): void {
 async function warmUp(): Promise<void> {
   prepareTitleScene(store.load());
   stage.followView(rig.zoomDistance);
-  const compiled = Promise.all([stage.renderer.compileAsync(stage.scene, stage.camera), stage.renderer.compileAsync(prewarm, stage.camera, stage.scene)]);
+  for (const level of LEVELS) if (!worlds.has(level.id)) worlds.set(level.id, buildWorld(new Game(level)));
+  const offstage = [...worlds.values()].filter((w) => w !== world);
+  const compiled = Promise.all([
+    stage.renderer.compileAsync(stage.scene, stage.camera),
+    stage.renderer.compileAsync(prewarm, stage.camera, stage.scene),
+    ...offstage.map((w) => stage.renderer.compileAsync(w.group, stage.camera, stage.scene)),
+  ]);
   await Promise.race([compiled, new Promise((resolve) => setTimeout(resolve, WARM_UP_TIMEOUT_MS))]);
   // compileAsync skips the shadow pass; its depth programs only compile in a real render.
   stage.render();
@@ -1289,6 +1513,18 @@ if (import.meta.env.DEV) {
     unlockAll: () => {
       if (!run || run.status !== 'battle') return;
       run = { ...run, towers: [...TOWER_ORDER], abilities: [...ABILITY_ORDER] };
+      store.save(run);
+      loadBattle(run);
+    },
+    grantBoons: (ids) => {
+      if (!run || run.status !== 'battle') return;
+      run = { ...run, boons: [...run.boons, ...ids] };
+      store.save(run);
+      loadBattle(run);
+    },
+    addCrowns: (crowns) => {
+      if (!run || run.status !== 'battle') return;
+      run = { ...run, crowns: run.crowns + crowns };
       store.save(run);
       loadBattle(run);
     },

@@ -1,11 +1,15 @@
 import { ABILITY_ORDER } from '../data/abilities';
+import { ALARM_SECONDS, BEACON_HOPS, BEACON_REACH, LONE_RADIUS } from '../data/boons';
 import { ENEMIES, MIN_DAMAGE_FRACTION } from '../data/enemies';
+import { CRATER, MARKSMAN_MULTIPLIER, STEWARD_CAP, WINTER } from '../data/honours';
 import { SELL_REFUND_RATE, TOWER_ORDER, TOWERS } from '../data/towers';
 import type {
   AbilityKind,
   AbilitySpec,
   EnemyKind,
+  HonourKind,
   KingdomEffect,
+  RuleEffect,
   TowerEffect,
   TowerStats,
   LevelSpec,
@@ -16,15 +20,41 @@ import type {
   UpgradeTier,
   WaveGroup,
 } from '../data/types';
-import type { ArmorTally, Buff, DamageSource, DamageVia, Enemy, GameEvent, GameStats, MarkClearReason, PendingVolley, Projectile, Tower } from './entities';
-import { abilitySpecFor, applyTowerEffect, discounted, FULL_LOADOUT, kingdomEffectOf, towerEffectFor, type Loadout } from './loadout';
+import type {
+  ArmorTally,
+  Buff,
+  Crater,
+  DamageSource,
+  DamageVia,
+  Enemy,
+  GameEvent,
+  GameStats,
+  MarkClearReason,
+  PendingVolley,
+  Projectile,
+  Tower,
+  TowerRecord,
+} from './entities';
+import {
+  abilitySpecFor,
+  applyTowerEffect,
+  discounted,
+  FULL_LOADOUT,
+  honoursOf,
+  kingdomEffectOf,
+  round2,
+  ruleEffectOf,
+  towerEffectFor,
+  type Loadout,
+  type VeteranOrder,
+} from './loadout';
 import { distance, headingOf, seededRandom, toVec2, type Vec2 } from './math';
 import { Route } from './route';
 import { distanceToRiver, generateObstacles, riversOf, type Obstacle, type River } from './terrain';
 
 export type Phase = 'planning' | 'wave' | 'won' | 'lost';
 
-export type PlacementProblem = 'bounds' | 'road' | 'water' | 'tower' | 'obstacle' | 'castle' | 'gold' | 'locked';
+export type PlacementProblem = 'bounds' | 'road' | 'water' | 'tower' | 'obstacle' | 'castle' | 'gold' | 'locked' | 'vow';
 
 export const PLACEMENT_MESSAGES: Record<PlacementProblem, string> = {
   bounds: 'Build inside the battlefield.',
@@ -35,6 +65,7 @@ export const PLACEMENT_MESSAGES: Record<PlacementProblem, string> = {
   castle: 'Too close to the castle.',
   gold: 'Not enough gold.',
   locked: 'You haven’t unlocked that tower in this run.',
+  vow: 'Your vow of Bare Walls allows no more towers.',
 };
 
 const THREAT_HEALTH = 0.15;
@@ -50,10 +81,58 @@ const CASTLE_CLEARANCE = 2;
 const GRID = 0.5;
 const HOMING_HIT_DISTANCE = 0.12;
 const FLYER_LANE = 0.6;
-const NO_BUFF: Buff = { damage: 0, rate: 0 };
 const MIN_FLIGHT_TIME = 0.35;
 export const MARK_COOLDOWN = 8;
 export const GLANCE_FRACTION = 1 / 3;
+export const NO_BUFF: Buff = Object.freeze({ damage: 0, rate: 0, range: 0, banners: 0 });
+export const LEVY_GOLD = 60;
+export const LEVY_CROWNS = 1;
+export const LEVY_MAX = 2;
+export const MUSTER_CROWNS = 2;
+
+export function chilled(e: Enemy): boolean {
+  return e.slowTimeLeft > 0 || e.frozenTimeLeft > 0;
+}
+
+export function reachOf(t: Tower): number {
+  return round2(t.stats.range * (1 + t.buff.range));
+}
+
+export interface Inspiration {
+  damage: number;
+  rate: number;
+  banners: number;
+}
+
+export function relayInspiration(shooters: readonly Vec2[], direct: readonly Inspiration[], hops = BEACON_HOPS): Inspiration[] {
+  const links = shooters.map((a, i) => shooters.flatMap((b, j) => (j !== i && distance(a, b) <= BEACON_REACH ? [j] : [])));
+  return direct.map((own, i) => {
+    let { damage, rate } = own;
+    const seen = new Set([i]);
+    let frontier = [i];
+    for (let hop = 0; hop < hops && frontier.length; hop++) {
+      const next: number[] = [];
+      for (const j of frontier) {
+        for (const k of links[j]) {
+          if (seen.has(k)) continue;
+          seen.add(k);
+          next.push(k);
+          damage = Math.max(damage, direct[k].damage);
+          rate = Math.max(rate, direct[k].rate);
+        }
+      }
+      frontier = next;
+    }
+    return { damage, rate, banners: own.banners };
+  });
+}
+
+type Boost = 'tarred' | 'shatter';
+
+interface HitTags {
+  boost?: Boost;
+  honour?: HonourKind;
+}
 
 interface ScheduledSpawn {
   time: number;
@@ -72,6 +151,8 @@ export class Game {
   readonly loadout: Loadout;
   readonly waves: WaveGroup[][];
   readonly kingdom: Required<KingdomEffect>;
+  readonly rules: Required<RuleEffect>;
+  readonly honours: ReadonlySet<HonourKind>;
   private readonly towerEffects = new Map<TowerKind, Required<TowerEffect>>();
   private readonly abilitySpecs = new Map<AbilityKind, AbilitySpec>();
   private readonly freeBuilds: Set<TowerKind>;
@@ -85,6 +166,12 @@ export class Game {
   projectiles: Projectile[] = [];
   volleys: PendingVolley[] = [];
   abilityCooldowns = Object.fromEntries(ABILITY_ORDER.map((k) => [k, 0])) as Record<AbilityKind, number>;
+  abilityCharges: Record<AbilityKind, number>;
+  craters: Crater[] = [];
+  alarmLeft = 0;
+  crownsLeft: number;
+  leviesLeft = LEVY_MAX;
+  veteran: VeteranOrder | null;
   markedId: number | null = null;
   markCooldownLeft = 0;
   readonly markCooldown = MARK_COOLDOWN;
@@ -100,6 +187,9 @@ export class Game {
     goldEarned: 0,
     goldSpent: 0,
     earlyCalls: 0,
+    boonGains: {},
+    honours: { marksman: 0, sapper: 0, winter: 0, steward: 0 },
+    peakTowers: 0,
   };
 
   private pendingEvents: GameEvent[] = [];
@@ -116,9 +206,14 @@ export class Game {
     this.level = level;
     this.loadout = loadout;
     this.kingdom = kingdomEffectOf(loadout.boons);
+    this.rules = ruleEffectOf(loadout.boons);
+    this.honours = new Set(honoursOf(loadout.boons));
     this.freeBuilds = new Set(loadout.freeTowers ?? []);
     for (const kind of TOWER_ORDER) this.towerEffects.set(kind, towerEffectFor(loadout.boons, kind));
-    for (const kind of ABILITY_ORDER) this.abilitySpecs.set(kind, abilitySpecFor(kind, this.kingdom));
+    for (const kind of ABILITY_ORDER) this.abilitySpecs.set(kind, abilitySpecFor(kind, this.kingdom, this.rules));
+    this.abilityCharges = Object.fromEntries(ABILITY_ORDER.map((k) => [k, this.maxCharges(k)])) as Record<AbilityKind, number>;
+    this.crownsLeft = loadout.crowns ?? 0;
+    this.veteran = loadout.veteran ?? null;
     const countScale = 1 + THREAT_COUNT * loadout.threat;
     this.waves = level.waves.map((wave) => wave.map((g) => ({ ...g, count: Math.max(1, Math.round(g.count * countScale)) })));
     this.routes = level.routes.map((r) => new Route(r.map(toVec2), level.cornerRadius));
@@ -157,6 +252,18 @@ export class Game {
 
   get over(): boolean {
     return this.phase === 'won' || this.phase === 'lost';
+  }
+
+  get alarmRateNow(): number {
+    return this.alarmLeft > 0 ? this.rules.alarmRate : 0;
+  }
+
+  get crownsSpent(): number {
+    return (this.loadout.crowns ?? 0) - this.crownsLeft;
+  }
+
+  get atTowerCap(): boolean {
+    return this.loadout.maxTowers !== undefined && this.towers.length >= this.loadout.maxTowers;
   }
 
   healthMultiplier(wave: number): number {
@@ -221,7 +328,7 @@ export class Game {
     return { x: Math.round(x / GRID) * GRID, z: Math.round(z / GRID) * GRID };
   }
 
-  placementProblem(kind: TowerKind, x: number, z: number): PlacementProblem | null {
+  placementProblem(kind: TowerKind, x: number, z: number, free = false): PlacementProblem | null {
     const { halfWidth, halfDepth, roadWidth } = this.level;
     const p = { x, z };
     if (Math.abs(x) > halfWidth - TOWER_FOOTPRINT || Math.abs(z) > halfDepth - TOWER_FOOTPRINT) return 'bounds';
@@ -230,9 +337,14 @@ export class Game {
     if (distance(p, this.castle) < CASTLE_CLEARANCE) return 'castle';
     if (this.obstacles.some((o) => distance(o, p) < o.radius + TOWER_FOOTPRINT)) return 'obstacle';
     if (this.towers.some((t) => distance(t, p) < TOWER_SPACING)) return 'tower';
+    if (this.atTowerCap) return 'vow';
     if (!this.owns(kind)) return 'locked';
-    if (this.gold < this.costOf(kind)) return 'gold';
+    if (!free && this.gold < this.costOf(kind)) return 'gold';
     return null;
+  }
+
+  rangeAt(kind: TowerKind, x: number, z: number, stats: TowerStats = this.statsFor(kind, TOWERS[kind].stats)): number {
+    return this.standsAlone(kind, { x, z }) ? round2(stats.range * (1 + this.rules.loneRange)) : stats.range;
   }
 
   owns(kind: TowerKind): boolean {
@@ -260,35 +372,42 @@ export class Game {
     return this.abilitySpecs.get(kind)!;
   }
 
+  maxCharges(kind: AbilityKind): number {
+    return this.abilitySpec(kind).charges ?? 1;
+  }
+
   build(kind: TowerKind, x: number, z: number): Tower | PlacementProblem {
     if (this.over) return 'bounds';
     const p = this.snap(x, z);
     const problem = this.placementProblem(kind, p.x, p.z);
     if (problem) return problem;
 
-    const spec = TOWERS[kind];
     const cost = this.costOf(kind);
     this.spend(cost);
     this.freeBuilds.delete(kind);
-    const tower: Tower = {
-      id: this.nextId++,
-      kind,
-      x: p.x,
-      z: p.z,
-      branch: null,
-      tier: 0,
-      stats: this.statsFor(kind, spec.stats),
-      buff: NO_BUFF,
-      cooldownLeft: 0,
-      targetMode: 'first',
-      targetId: null,
-      aimHeading: headingOf(this.castle.x - p.x, this.castle.z - p.z),
-      invested: cost,
-    };
-    this.towers.push(tower);
-    this.aurasDirty = true;
-    this.stats.towers.set(tower.id, { kind, branch: null, tier: 0, damage: 0, kills: 0, sold: false });
-    this.emit({ type: 'towerBuilt', x: tower.x, z: tower.z });
+    return this.addTower({ kind, x: p.x, z: p.z, branch: null, tier: 0, stats: this.statsFor(kind, TOWERS[kind].stats), invested: cost });
+  }
+
+  veteranStats(): TowerStats | null {
+    if (!this.veteran) return null;
+    const { kind, branch, tier } = this.veteran;
+    return this.statsFor(kind, tier ? TOWERS[kind].branches[branch].tiers[tier - 1].stats : TOWERS[kind].stats);
+  }
+
+  placeVeteran(x: number, z: number): Tower | PlacementProblem | null {
+    const order = this.veteran;
+    if (!order) return null;
+    if (this.over) return 'bounds';
+    const p = this.snap(x, z);
+    const problem = this.placementProblem(order.kind, p.x, p.z, true);
+    if (problem) return problem;
+    const branch = order.tier ? order.branch : null;
+    const tower = this.addTower(
+      { kind: order.kind, x: p.x, z: p.z, branch, tier: order.tier, stats: this.veteranStats()!, invested: 0, veteran: true },
+      { veteranOf: order.from, carriedKills: order.kills },
+    );
+    this.veteran = null;
+    this.emit({ type: 'veteranPlaced', towerId: tower.id, x: tower.x, z: tower.z });
     return tower;
   }
 
@@ -317,7 +436,8 @@ export class Game {
   }
 
   sellValue(tower: Tower): number {
-    return Math.floor(tower.invested * SELL_REFUND_RATE);
+    const rate = this.phase === 'planning' ? Math.min(1, round2(SELL_REFUND_RATE + this.rules.sellRefund)) : SELL_REFUND_RATE;
+    return Math.floor(tower.invested * rate);
   }
 
   sell(towerId: number): boolean {
@@ -326,6 +446,7 @@ export class Game {
     const refund = this.sellValue(tower);
     this.gold += refund;
     this.stats.goldSpent -= refund;
+    this.gain('engineers', refund - Math.floor(tower.invested * SELL_REFUND_RATE));
     this.towers = this.towers.filter((t) => t !== tower);
     this.aurasDirty = true;
     this.stats.towers.get(towerId)!.sold = true;
@@ -343,17 +464,18 @@ export class Game {
   }
 
   effectiveCooldown(tower: Tower): number {
-    return tower.stats.cooldown / (1 + tower.buff.rate);
+    return tower.stats.cooldown / (1 + tower.buff.rate + this.alarmRateNow);
   }
 
   abilityReady(kind: AbilityKind): boolean {
-    return !this.over && this.hasAbility(kind) && this.abilityCooldowns[kind] <= 0;
+    return !this.over && this.hasAbility(kind) && this.abilityCharges[kind] > 0;
   }
 
   useAbility(kind: AbilityKind, x = 0, z = 0): boolean {
     if (!this.abilityReady(kind)) return false;
     const spec = this.abilitySpec(kind);
-    this.abilityCooldowns[kind] = spec.cooldown;
+    this.abilityCharges[kind]--;
+    if (this.abilityCooldowns[kind] <= 0) this.abilityCooldowns[kind] = spec.cooldown;
     if (kind === 'volley') {
       this.volleys.push({ x, z, timeLeft: spec.delay ?? 0 });
       this.emit({ type: 'abilityUsed', ability: kind, x, z });
@@ -361,6 +483,31 @@ export class Game {
       for (const enemy of this.enemies) if (spec.slow) applySlow(enemy, spec.slow);
       this.emit({ type: 'abilityUsed', ability: kind });
     }
+    return true;
+  }
+
+  canLevy(): boolean {
+    return !this.over && this.leviesLeft > 0 && this.crownsLeft >= LEVY_CROWNS;
+  }
+
+  levy(): boolean {
+    if (!this.canLevy()) return false;
+    this.crownsLeft -= LEVY_CROWNS;
+    this.leviesLeft--;
+    this.earn(LEVY_GOLD);
+    this.emit({ type: 'levied', gold: LEVY_GOLD, leviesLeft: this.leviesLeft });
+    return true;
+  }
+
+  canMusterReserves(): boolean {
+    return !this.over && this.crownsLeft >= MUSTER_CROWNS && this.loadout.abilities.some((k) => this.abilityCharges[k] < this.maxCharges(k));
+  }
+
+  musterReserves(): boolean {
+    if (!this.canMusterReserves()) return false;
+    this.crownsLeft -= MUSTER_CROWNS;
+    this.refillAbilities();
+    this.emit({ type: 'reservesMustered', abilities: [...this.loadout.abilities] });
     return true;
   }
 
@@ -415,14 +562,45 @@ export class Game {
   }
 
   debugResetCooldowns(): void {
-    for (const kind of ABILITY_ORDER) this.abilityCooldowns[kind] = 0;
+    this.refillAbilities();
     if (this.markCooldownLeft > 0) this.tickMark(this.markCooldownLeft);
   }
 
+  private refillAbilities(): void {
+    for (const kind of ABILITY_ORDER) {
+      this.abilityCooldowns[kind] = 0;
+      this.abilityCharges[kind] = this.maxCharges(kind);
+    }
+  }
+
+  private addTower(fields: Pick<Tower, 'kind' | 'x' | 'z' | 'branch' | 'tier' | 'stats' | 'invested' | 'veteran'>, record: Partial<TowerRecord> = {}): Tower {
+    const tower: Tower = {
+      id: this.nextId++,
+      buff: NO_BUFF,
+      cooldownLeft: 0,
+      targetMode: 'first',
+      targetId: null,
+      aimHeading: headingOf(this.castle.x - fields.x, this.castle.z - fields.z),
+      ...fields,
+    };
+    this.towers.push(tower);
+    this.aurasDirty = true;
+    this.stats.peakTowers = Math.max(this.stats.peakTowers, this.towers.length);
+    this.stats.towers.set(tower.id, { kind: tower.kind, branch: tower.branch, tier: tower.tier, damage: 0, kills: 0, sold: false, ...record });
+    this.emit({ type: 'towerBuilt', x: tower.x, z: tower.z });
+    return tower;
+  }
+
+  private standsAlone(kind: TowerKind, p: Vec2, self?: Tower): boolean {
+    return this.rules.loneRange > 0 && TOWERS[kind].projectile !== null && !this.towers.some((o) => o !== self && distance(o, p) <= LONE_RADIUS);
+  }
+
   private step(dt: number): void {
-    for (const kind of ABILITY_ORDER) this.abilityCooldowns[kind] = Math.max(0, this.abilityCooldowns[kind] - dt);
+    this.tickAbilities(dt);
     this.tickMark(dt);
+    this.alarmLeft = Math.max(0, this.alarmLeft - dt);
     if (this.phase === 'wave') this.spawnDue(dt);
+    if (this.craters.length) this.tickCraters(dt);
     for (const enemy of this.enemies) this.moveEnemy(enemy, dt);
     for (const enemy of this.enemies) this.healAround(enemy, dt);
     if (this.aurasDirty) this.applyAuras();
@@ -430,6 +608,17 @@ export class Game {
     this.moveProjectiles(dt);
     this.resolveVolleys(dt);
     this.removeFallen();
+  }
+
+  private tickAbilities(dt: number): void {
+    for (const kind of ABILITY_ORDER) {
+      if (this.abilityCooldowns[kind] <= 0) continue;
+      this.abilityCooldowns[kind] = Math.max(0, this.abilityCooldowns[kind] - dt);
+      if (this.abilityCooldowns[kind] > 0) continue;
+      const max = this.maxCharges(kind);
+      this.abilityCharges[kind] = Math.min(max, this.abilityCharges[kind] + 1);
+      if (this.abilityCharges[kind] < max) this.abilityCooldowns[kind] = this.abilitySpec(kind).cooldown;
+    }
   }
 
   private tickMark(dt: number): void {
@@ -465,6 +654,11 @@ export class Game {
         z: 0,
         slowFactor: 1,
         slowTimeLeft: 0,
+        speedFactor: 1,
+        miredTimeLeft: 0,
+        chilledFor: 0,
+        frozenTimeLeft: 0,
+        shotBy: [],
         healTimer: spec.heal?.interval ?? 0,
         alive: true,
       };
@@ -486,12 +680,44 @@ export class Game {
       enemy.slowTimeLeft -= dt;
       if (enemy.slowTimeLeft <= 0) enemy.slowFactor = 1;
     }
-    enemy.distance += enemy.spec.speed * enemy.slowFactor * dt;
+    if (enemy.miredTimeLeft > 0) enemy.miredTimeLeft = Math.max(0, enemy.miredTimeLeft - dt);
+    if (enemy.frozenTimeLeft > 0) {
+      enemy.frozenTimeLeft = Math.max(0, enemy.frozenTimeLeft - dt);
+      enemy.speedFactor = 0;
+      return;
+    }
+    enemy.chilledFor = enemy.slowTimeLeft > 0 ? enemy.chilledFor + dt : 0;
+    if (this.honours.has('winter') && enemy.chilledFor >= WINTER.chilledSeconds) {
+      enemy.chilledFor = 0;
+      enemy.frozenTimeLeft = WINTER.frozenSeconds;
+      enemy.speedFactor = 0;
+      this.stats.honours.winter++;
+      this.emit({ type: 'frozenSolid', enemyId: enemy.id, x: enemy.x, z: enemy.z });
+      return;
+    }
+    enemy.speedFactor = Math.min(enemy.slowFactor, enemy.miredTimeLeft > 0 ? CRATER.slowFactor : 1);
+    enemy.distance += enemy.spec.speed * enemy.speedFactor * dt;
     if (enemy.distance >= this.routeFor(enemy).length) {
       this.leak(enemy);
       return;
     }
     this.place(enemy);
+  }
+
+  private tickCraters(dt: number): void {
+    this.craters = this.craters.filter((c) => (c.timeLeft -= dt) > 0);
+    for (const crater of this.craters) {
+      for (const enemy of this.enemies) {
+        if (enemy.alive && !enemy.spec.flying && distance(enemy, crater) <= crater.radius + enemy.spec.radius) enemy.miredTimeLeft = CRATER.linger;
+      }
+    }
+  }
+
+  private formCrater(x: number, z: number, radius: number): void {
+    if (this.craters.length >= CRATER.cap) this.craters.shift();
+    this.craters.push({ x, z, radius, timeLeft: CRATER.duration });
+    this.stats.honours.sapper++;
+    this.emit({ type: 'craterFormed', x, z, radius, duration: CRATER.duration });
   }
 
   private leak(enemy: Enemy): void {
@@ -506,6 +732,14 @@ export class Game {
       this.phase = 'lost';
       this.emit({ type: 'defeat' });
     }
+    if (this.rules.alarmRate && !this.over) this.ringBells();
+  }
+
+  private ringBells(): void {
+    const fresh = this.alarmLeft <= 0;
+    if (fresh) for (const tower of this.towers) tower.cooldownLeft /= 1 + this.rules.alarmRate;
+    this.alarmLeft = ALARM_SECONDS;
+    this.emit({ type: 'bellsRung', fresh });
   }
 
   private healAround(healer: Enemy, dt: number): void {
@@ -529,17 +763,19 @@ export class Game {
   private applyAuras(): void {
     this.aurasDirty = false;
     const banners = this.towers.filter((t) => t.stats.aura);
-    for (const tower of this.towers) {
-      if (tower.stats.aura) continue;
-      let damage = 0;
-      let rate = 0;
-      for (const banner of banners) {
-        if (distance(banner, tower) > banner.stats.range) continue;
-        damage = Math.max(damage, banner.stats.aura!.damage);
-        rate = Math.max(rate, banner.stats.aura!.rate);
-      }
-      tower.buff = damage || rate ? { damage, rate } : NO_BUFF;
-    }
+    const shooters = this.towers.filter((t) => !t.stats.aura);
+    const stack = this.honours.has('steward');
+    const direct = shooters.map((t) => inspiration(t, banners, stack));
+    const shared = this.rules.beaconChain ? relayInspiration(shooters, direct) : direct;
+    let stacked = 0;
+    shooters.forEach((tower, i) => {
+      const { damage, rate } = shared[i];
+      const range = this.standsAlone(tower.kind, tower, tower) ? this.rules.loneRange : 0;
+      const relayed = damage > direct[i].damage || rate > direct[i].rate;
+      if (stack && direct[i].banners > 1) stacked++;
+      tower.buff = damage || rate || range ? { damage, rate, range, banners: direct[i].banners, ...(relayed && { relayed }) } : NO_BUFF;
+    });
+    if (stack) this.stats.honours.steward = Math.max(this.stats.honours.steward, stacked);
   }
 
   private operateTower(tower: Tower, dt: number): void {
@@ -556,7 +792,7 @@ export class Game {
   }
 
   private canReach(tower: Tower, enemy: Enemy): boolean {
-    return enemy.alive && !(tower.stats.groundOnly && enemy.spec.flying) && distance(enemy, tower) <= tower.stats.range;
+    return enemy.alive && !(tower.stats.groundOnly && enemy.spec.flying) && distance(enemy, tower) <= reachOf(tower);
   }
 
   private pickTarget(tower: Tower): Enemy | undefined {
@@ -576,6 +812,13 @@ export class Game {
   }
 
   private fire(tower: Tower, target: Enemy, kind: ProjectileKind): void {
+    let damage = this.effectiveDamage(tower);
+    let honour: HonourKind | undefined;
+    if (this.honours.has('marksman') && TOWERS[tower.kind].category === 'arrow' && !target.shotBy.includes(tower.id)) {
+      target.shotBy.push(tower.id);
+      damage = Math.round(damage * MARKSMAN_MULTIPLIER);
+      honour = 'marksman';
+    }
     const homing = kind !== 'shell';
     const aim = homing ? { x: target.x, z: target.z } : this.predictPosition(tower, target);
     const projectile: Projectile = {
@@ -594,17 +837,18 @@ export class Game {
       progress: 0,
       flightTime: this.flightTime(tower, aim),
       elapsed: 0,
-      damage: this.effectiveDamage(tower),
+      damage,
       splashRadius: tower.stats.splashRadius ?? 0,
       groundOnly: !!tower.stats.groundOnly,
       slow: tower.stats.slow,
+      ...(honour && { honour }),
     };
     this.projectiles.push(projectile);
     this.emit({ type: 'shotFired', towerId: tower.id, projectile: kind });
   }
 
   private predictPosition(tower: Tower, target: Enemy): Vec2 {
-    const speed = target.spec.speed * target.slowFactor;
+    const speed = target.spec.speed * target.speedFactor;
     const route = this.routeFor(target);
     let aim: Vec2 = { x: target.x, z: target.z };
     for (let i = 0; i < 3; i++) {
@@ -659,6 +903,7 @@ export class Game {
   }
 
   private resolveImpact(p: Projectile, direct?: Enemy): void {
+    if (p.kind === 'shell' && this.honours.has('sapper')) this.formCrater(p.x, p.z, round2(p.splashRadius * CRATER.radiusScale));
     if (p.splashRadius > 0) {
       this.emit({ type: 'impact', projectile: p.kind, x: p.x, z: p.z, radius: p.splashRadius });
       for (const enemy of this.enemiesWithin(p, p.splashRadius, true)) {
@@ -670,8 +915,22 @@ export class Game {
   }
 
   private strike(enemy: Enemy, p: Projectile): void {
+    let raw = p.damage;
+    let boost: Boost | undefined;
+    if (chilled(enemy)) {
+      if (p.kind === 'arrow' && this.rules.chilledArrowDamage) {
+        raw = Math.round(raw * (1 + this.rules.chilledArrowDamage));
+        boost = 'tarred';
+      } else if (p.kind === 'shell' && this.rules.chilledShellDamage) {
+        raw = Math.round(raw * (1 + this.rules.chilledShellDamage));
+        boost = 'shatter';
+        endChill(enemy);
+        this.emit({ type: 'shattered', enemyId: enemy.id, x: enemy.x, z: enemy.z });
+      }
+    }
+    if (boost) this.gain(boost === 'tarred' ? 'tarred-arrows' : 'shatter', afterArmor(enemy, raw) - afterArmor(enemy, p.damage));
     if (p.slow) applySlow(enemy, p.slow);
-    this.damage(enemy, p.damage, { tower: p.towerId }, p.kind);
+    this.damage(enemy, raw, { tower: p.towerId }, p.kind, { boost, honour: p.honour });
   }
 
   private resolveVolleys(dt: number): void {
@@ -686,8 +945,8 @@ export class Game {
     });
   }
 
-  private damage(enemy: Enemy, raw: number, source: DamageSource | null, via: DamageVia): void {
-    const amount = Math.max(Math.ceil(raw * MIN_DAMAGE_FRACTION), raw - enemy.spec.armor);
+  private damage(enemy: Enemy, raw: number, source: DamageSource | null, via: DamageVia, tags: HitTags = {}): void {
+    const amount = afterArmor(enemy, raw);
     const absorbed = Math.max(0, raw - amount);
     const dealt = Math.min(amount, enemy.health);
     enemy.health -= amount;
@@ -695,17 +954,33 @@ export class Game {
       this.credit(source, dealt, enemy.health <= 0);
       tallyArmor(this.stats.armor[via], raw, absorbed, enemy.spec.armor > 0);
       if (via === 'arrow') tallyArmor((this.stats.arrowArmorByKind[enemy.kind] ??= emptyTally()), raw, absorbed, enemy.spec.armor > 0);
+      if (tags.honour === 'marksman') this.stats.honours.marksman++;
     }
     const flying = !!enemy.spec.flying;
     const glanced = absorbed > 0 && absorbed >= raw * GLANCE_FRACTION;
-    this.emit({ type: 'enemyHit', enemyId: enemy.id, x: enemy.x, z: enemy.z, amount, flying, projectile: via, glanced });
+    const { boost, honour } = tags;
+    this.emit({ type: 'enemyHit', enemyId: enemy.id, x: enemy.x, z: enemy.z, amount, flying, projectile: via, glanced, ...(boost && { boost }), ...(honour && { honour }) });
     if (enemy.health <= 0) {
       enemy.alive = false;
       if (enemy.id === this.markedId) this.clearMark('killed');
-      const reward = enemy.spec.reward + this.kingdom.bounty;
+      const { reward, gleaned } = this.killReward(enemy);
       this.earn(reward);
-      this.emit({ type: 'enemyKilled', enemyId: enemy.id, kind: enemy.kind, x: enemy.x, z: enemy.z, flying, reward });
+      this.emit({ type: 'enemyKilled', enemyId: enemy.id, kind: enemy.kind, x: enemy.x, z: enemy.z, flying, reward, ...(gleaned && { gleaned }) });
     }
+  }
+
+  private killReward(enemy: Enemy): { reward: number; gleaned: boolean } {
+    const ransom = enemy.kind === 'knight' ? this.rules.knightRansom : 0;
+    const base = enemy.spec.reward + this.kingdom.bounty + ransom;
+    const gleaned = this.rules.bannerBounty > 0 && this.towers.some((t) => !!t.stats.aura && distance(t, enemy) <= t.stats.range);
+    const reward = gleaned ? Math.round(base * (1 + this.rules.bannerBounty)) : base;
+    this.gain('ransom', ransom);
+    this.gain('gleaners', reward - base);
+    return { reward, gleaned };
+  }
+
+  private gain(boonId: string, amount: number): void {
+    if (amount) this.stats.boonGains[boonId] = (this.stats.boonGains[boonId] ?? 0) + amount;
   }
 
   private credit(source: DamageSource, dealt: number, killed: boolean): void {
@@ -775,6 +1050,35 @@ function tallyArmor(tally: ArmorTally, raw: number, absorbed: number, armored: b
   tally.raw += raw;
   if (armored) tally.rawIntoArmor += raw;
   tally.absorbed += absorbed;
+}
+
+function afterArmor(enemy: Enemy, raw: number): number {
+  return Math.max(Math.ceil(raw * MIN_DAMAGE_FRACTION), raw - enemy.spec.armor);
+}
+
+function endChill(enemy: Enemy): void {
+  enemy.slowFactor = 1;
+  enemy.slowTimeLeft = 0;
+  enemy.frozenTimeLeft = 0;
+  enemy.chilledFor = 0;
+}
+
+function inspiration(tower: Tower, banners: readonly Tower[], stack: boolean): Inspiration {
+  let damage = 0;
+  let rate = 0;
+  let count = 0;
+  for (const banner of banners) {
+    if (distance(banner, tower) > banner.stats.range) continue;
+    const aura = banner.stats.aura!;
+    damage = stack ? damage + aura.damage : Math.max(damage, aura.damage);
+    rate = stack ? rate + aura.rate : Math.max(rate, aura.rate);
+    count++;
+  }
+  if (stack) {
+    damage = Math.min(STEWARD_CAP.damage, round2(damage));
+    rate = Math.min(STEWARD_CAP.rate, round2(rate));
+  }
+  return { damage, rate, banners: count };
 }
 
 function applySlow(enemy: Enemy, slow: Slow): void {

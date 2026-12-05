@@ -1,0 +1,98 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { finishBattle, newRun, RUN_LENGTH, type RunState } from './run';
+import { lastWin, localDayKey, RunStore } from './runStore';
+import { dailySeed } from './seedWords';
+
+function memoryStorage(): Storage {
+  const items = new Map<string, string>();
+  return {
+    get length() {
+      return items.size;
+    },
+    clear: () => items.clear(),
+    getItem: (key) => items.get(key) ?? null,
+    key: (i) => [...items.keys()][i] ?? null,
+    removeItem: (key) => void items.delete(key),
+    setItem: (key, value) => void items.set(key, String(value)),
+  };
+}
+
+const RECORDS_KEY = 'kus.records.v1';
+const won = (seed: number, boons: string[] = []): RunState => ({ ...newRun(seed), battle: RUN_LENGTH - 1, status: 'won', lives: 12, boons });
+const fell = (seed: number, boons: string[]): RunState => ({ ...finishBattle(newRun(seed), false, 0), boons });
+const abandoned = (seed: number, boons: string[]): RunState => ({ ...newRun(seed), status: 'lost', boons });
+
+describe('the Roll of Arms', () => {
+  beforeEach(() => vi.stubGlobal('localStorage', memoryStorage()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('adds won runs and runs with boons, newest first, keeping the last twelve', () => {
+    const store = new RunStore();
+    store.end(won(1));
+    store.end(fell(2, ['fletchers']));
+    expect(store.records.roll!.map((e) => e.seed)).toEqual([2, 1]);
+    expect(store.records.roll![0]).toEqual({ seed: 2, day: localDayKey(), won: false, reached: 1, lives: 0, abandoned: false, daily: false, boons: ['fletchers'] });
+    expect(store.records.roll![1]).toMatchObject({ won: true, reached: RUN_LENGTH, lives: 12, boons: [] });
+    for (let seed = 10; seed < 30; seed++) store.end(fell(seed, ['masons']));
+    expect(store.records.roll).toHaveLength(12);
+    expect(store.records.roll![0].seed).toBe(29);
+    expect(new RunStore().records.roll).toEqual(store.records.roll);
+  });
+
+  it('skips losses without boons', () => {
+    const store = new RunStore();
+    store.end(fell(3, []));
+    store.end(abandoned(4, []));
+    expect(store.records.roll).toEqual([]);
+    expect(store.records.finished).toBe(2);
+  });
+
+  it('marks abandoned runs and daily runs', () => {
+    const store = new RunStore();
+    store.end(abandoned(5, ['tax']));
+    store.end(won(dailySeed(), ['walls']));
+    expect(store.records.roll![1]).toMatchObject({ seed: 5, abandoned: true, won: false });
+    expect(store.records.roll![0]).toMatchObject({ daily: true, abandoned: false, won: true });
+  });
+
+  it('loads old records that have no roll', () => {
+    localStorage.setItem(RECORDS_KEY, JSON.stringify({ finished: 4, won: 1, bestBattle: 5 }));
+    const store = new RunStore();
+    expect(store.records).toMatchObject({ finished: 4, won: 1, bestBattle: 5, roll: [] });
+    expect(lastWin(store.records)).toBeNull();
+  });
+
+  it('drops malformed entries', () => {
+    const good = { seed: 8, day: '2026-12-01', won: true, reached: 5, lives: 3, abandoned: false, daily: false, boons: ['fletchers'] };
+    const roll = [good, null, 'x', { ...good, seed: '8' }, { ...good, boons: 'fletchers' }, { ...good, boons: [1] }, { ...good, won: 'yes' }];
+    localStorage.setItem(RECORDS_KEY, JSON.stringify({ finished: 1, won: 1, bestBattle: 5, roll }));
+    expect(new RunStore().records.roll).toEqual([good]);
+    localStorage.setItem(RECORDS_KEY, JSON.stringify({ finished: 1, won: 1, bestBattle: 5, roll: 'nonsense' }));
+    expect(new RunStore().records.roll).toEqual([]);
+  });
+
+  it('date Roll entries by the player’s own calendar', () => {
+    expect(localDayKey(new Date(2026, 11, 4, 23, 30))).toBe('2026-12-04');
+    expect(localDayKey(new Date(2027, 0, 9, 0, 5))).toBe('2027-01-09');
+  });
+
+  it('finds the newest win', () => {
+    const store = new RunStore();
+    store.end(won(1, ['tax']));
+    store.end(won(2, ['walls']));
+    store.end(fell(3, ['masons']));
+    expect(lastWin(store.records)?.seed).toBe(2);
+  });
+
+  it('keeps the newest win in the last slot when later runs would trim it away', () => {
+    const store = new RunStore();
+    store.end(won(1, ['tax']));
+    store.end(won(2, ['walls']));
+    for (let seed = 10; seed < 30; seed++) store.end(fell(seed, ['masons']));
+    const roll = store.records.roll!;
+    expect(roll).toHaveLength(12);
+    expect(roll.slice(0, 11).map((e) => e.seed)).toEqual([29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19]);
+    expect(roll[11]).toMatchObject({ seed: 2, won: true });
+    expect(lastWin(new RunStore().records)?.seed).toBe(2);
+  });
+});

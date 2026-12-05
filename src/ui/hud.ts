@@ -1,18 +1,24 @@
 import { ABILITIES } from '../data/abilities';
 import { BOONS } from '../data/boons';
 import { ENEMIES, ENEMY_NOTES, PLATE_ARMOR } from '../data/enemies';
+import { HONOURS } from '../data/honours';
 import { LEVELS } from '../data/levels';
-import { TOWERS } from '../data/towers';
-import type { AbilityKind, BoonScope, BoonSpec, EnemyKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier, WaveGroup } from '../data/types';
-import { canBuy, canReroll, describeReward, type Earnings, earningsFor, type Reward, RUN_LENGTH, rerollCost, type RunState, type ShopItem } from '../run';
+import { rankName, TOWERS } from '../data/towers';
+import type { AbilityKind, BoonScope, EnemyKind, HonourKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier, WaveGroup } from '../data/types';
+import { type Arms, armsOf, liveryOf, TINCTURE_HEX } from '../heraldry/arms';
+import { blazonOf } from '../heraldry/blazon';
+import { canBuy, canReroll, describeReward, type Earnings, earningsFor, type Reward, RUN_LENGTH, rerollCost, type RunState, type ShopItem, type Veteran } from '../run';
 import { previewReward, type OwnedTower } from '../rewardPreview';
-import { dayKey, type RunRecords } from '../runStore';
+import { dayKey, lastWin, type RollEntry, type RunRecords } from '../runStore';
 import { seedName } from '../seedWords';
 import type { Buff, Tower } from '../sim/entities';
-import type { Game, Phase } from '../sim/game';
+import type { VeteranOrder } from '../sim/loadout';
+import { type Game, LEVY_CROWNS, LEVY_GOLD, MUSTER_CROWNS, type Phase, reachOf } from '../sim/game';
 import type { GraphicsMode } from '../render/quality';
 import { isTouchDevice } from '../render/stage';
+import { THIRD_BELL_CALLS, VOW_ORDER, type VowId, vowProgress, VOWS, type VowState } from '../vows';
 import { icon, ICON_SPRITE, type IconName } from './icons';
+import { ARMS_SPRITE, chargeGlyph, escapeSvgText, medalsSvg, shieldSvg } from './shield';
 
 export interface HudActions {
   selectBuild(kind: TowerKind): void;
@@ -42,6 +48,11 @@ export interface HudActions {
   openMenu(): void;
   closeMenu(): void;
   cancel(): void;
+  levy(): void;
+  musterReserves(): void;
+  toggleVeteran(): void;
+  swearVow(id: VowId | null): void;
+  enlistVeteran(on: boolean): void;
 }
 
 export interface HudState {
@@ -57,6 +68,7 @@ export interface HudState {
   graphicsLowered: boolean;
   autoStart: boolean;
   autoStartLeft: number | null;
+  veteranArmed: boolean;
 }
 
 const DOUBLE_PRESS_MS = 350;
@@ -66,8 +78,11 @@ const SELL_CONFIRM_WINDOW_MS = 3000;
 const GOLD_PULSE_GAP_MS = 150;
 const GOLD_BONUS_GLOW = 25;
 const LOW_LIVES = 5;
-const PREVIEW_LINES = 2;
+const PREVIEW_LINES = 3;
 const COPIED_MS = 2400;
+const HONOUR_TOAST_MS = 5500;
+const ROLL_SHOWN = 8;
+const ROLL_SHOWN_COMPACT = 5;
 
 export interface TitleSeeds {
   daily: number;
@@ -96,8 +111,6 @@ const TARGET_HINTS: Record<TargetMode, string> = {
   strongest: 'Shoot whoever has the most health',
   closest: 'Shoot whoever is nearest this tower',
 };
-
-const CATEGORY_ICON: Record<TowerCategory, IconName> = { arrow: 'watchtower', siege: 'bombard', frost: 'frost', support: 'banner' };
 
 const CATEGORY_NAME: Record<TowerCategory, string> = { arrow: 'arrow towers', siege: 'siege towers', frost: 'frost towers', support: 'banners' };
 
@@ -171,10 +184,28 @@ interface AbilityButton {
   button: HTMLButtonElement;
   fill: HTMLElement;
   time: HTMLElement;
+  count: HTMLElement;
   charge: number;
+  charges: number;
   status: string;
   ready: boolean | null;
   pressed: boolean | null;
+}
+
+interface VeteranForge {
+  button: HTMLButtonElement;
+  pressed: boolean | null;
+  disabled: boolean | null;
+}
+
+interface Treasury {
+  root: HTMLElement;
+  toggle: HTMLButtonElement;
+  badge: HTMLElement;
+  purse: HTMLElement;
+  levy: HTMLButtonElement;
+  muster: HTMLButtonElement | null;
+  shown: string;
 }
 
 type AbilitySlot = AbilityKind | 'mark';
@@ -200,6 +231,7 @@ interface InspectedTower {
   branch: number | null;
   mode: TargetMode;
   invested: number;
+  refund: number;
 }
 
 export class Hud {
@@ -207,10 +239,15 @@ export class Hud {
   private readonly levelName = byId('level-name');
   private readonly runProgress = byId('run-progress');
   private readonly boons = byId('boons');
-  private readonly boonList = byId('boon-list');
+  private readonly boonArms = byId('boon-arms');
+  private readonly boonMedals = byId('boon-medals');
+  private readonly boonCaption = byId('boon-caption');
+  private readonly boonReadout = byId('boon-readout');
   private readonly gold = byId('gold');
   private readonly lives = byId('lives');
   private readonly livesStat = byId('lives-stat');
+  private readonly bells = byId('bells');
+  private readonly bellsLeft = byId('bells-left');
   private readonly wave = byId('wave');
   private readonly waveTotal = byId('wave-total');
   private readonly waveLeft = byId('wave-left');
@@ -219,6 +256,7 @@ export class Hud {
   private readonly speedCycle = byId<HTMLButtonElement>('speed-cycle');
   private readonly pauseToggle = byId<HTMLButtonElement>('pause-toggle');
   private readonly waveHeading = byId('wave-heading');
+  private readonly vowStatus = byId('vow-status');
   private readonly wavePreview = byId('wave-preview');
   private readonly waveNotes = byId('wave-notes');
   private readonly startWave = byId<HTMLButtonElement>('start-wave');
@@ -234,8 +272,19 @@ export class Hud {
   private readonly announcer = byId('announcer');
   private readonly ending = byId('ending');
   private readonly endingCard = byId('ending-card');
+  private readonly endingHead = document.querySelector<HTMLElement>('.ending__head')!;
+  private readonly endingMiniArms = byId('ending-mini-arms');
   private readonly endingTitle = byId('ending-title');
   private readonly endingDetail = byId('ending-detail');
+  private readonly armsCard = byId('ending-arms');
+  private readonly armsCardShield = byId('arms-card-shield');
+  private readonly armsCardText = document.querySelector<HTMLElement>('.arms-card__text')!;
+  private readonly armsCardHeading = byId('arms-card-heading');
+  private readonly armsCardBlazon = byId('arms-card-blazon');
+  private readonly armsCardHonours = byId('arms-card-honours');
+  private readonly armsCardReserve = byId('arms-card-reserve');
+  private readonly endingPledge = byId('ending-pledge');
+  private readonly pledgeBody = byId('pledge-body');
   private readonly endingSummary = byId('ending-summary');
   private readonly endingTrack = byId('ending-track');
   private readonly endingRewards = byId('ending-rewards');
@@ -255,6 +304,7 @@ export class Hud {
   private readonly marchButton = byId<HTMLButtonElement>('march');
   private readonly marchLabel = byId('march-label');
   private readonly endingStatus = byId('ending-status');
+  private readonly seedLine = document.querySelector<HTMLElement>('.seed')!;
   private readonly seedLabel = byId('seed-label');
   private readonly seedWords = byId('seed-words');
   private readonly copyButton = byId<HTMLButtonElement>('copy-summary');
@@ -264,10 +314,19 @@ export class Hud {
   private readonly dailyMuster = byId<HTMLButtonElement>('daily-muster');
   private readonly musterNote = byId('muster-note');
   private readonly titleStatus = byId('title-status');
+  private readonly titleCrest = byId('title-crest');
+  private readonly kingsCrest = this.titleCrest.innerHTML;
+  private readonly roll = byId('roll');
+  private readonly rollList = byId('roll-list');
+  private readonly rollCaption = byId('roll-caption');
+  private rollEntries: RollEntry[] = [];
+  private rollIdle = '';
   private summaryText = '';
   private copiedTimer = 0;
   private built: OwnedTower[] = [];
   private titleRun: RunState | null = null;
+  private rewardRun: RunState | null = null;
+  private readonly honourToast = byId('honour-toast');
   private shownReward = { lives: 0, freeTaken: false };
   private readonly menu = byId('menu');
   private readonly menuCard = byId('menu-card');
@@ -305,6 +364,8 @@ export class Hud {
   private readonly enemyNote = byId('enemy-note');
   private readonly backdrop = [this.pennant, document.querySelector<HTMLElement>('.sidebar')!, this.boons, this.dock];
   private readonly forgeButtons = new Map<TowerKind, ForgeButton>();
+  private veteranForge: VeteranForge | null = null;
+  private treasury: Treasury | null = null;
   private readonly abilityButtons = new Map<AbilitySlot, AbilityButton>();
   private costButtons: CostButton[] = [];
   private rendered = new Map<string, string>();
@@ -328,6 +389,7 @@ export class Hud {
   private inspected: InspectedTower | null = null;
   private actionKind: TowerKind | AbilitySlot | null | undefined = undefined;
   private actionCost = NaN;
+  private actionVeteran = false;
   private cursorText: string | null = null;
   private cursorInvalid = false;
   private cursorX = NaN;
@@ -348,10 +410,17 @@ export class Hud {
   private coachStartedAt = 0;
   private notedWave = -1;
   private noteTimer = 0;
+  private vow: VowId | null = null;
+  private shownVow = '';
+  private vowState: VowState | null = null;
+  private shownBells = 0;
+  private shownVeteranKills = NaN;
+  private honourToastTimer = 0;
+  private honourPopTimer = 0;
 
   constructor(actions: HudActions) {
     this.actions = actions;
-    document.body.insertAdjacentHTML('afterbegin', ICON_SPRITE);
+    document.body.insertAdjacentHTML('afterbegin', ICON_SPRITE + ARMS_SPRITE);
     setTouchUi(isTouchDevice() && !matchMedia('(hover: hover)').matches);
     phoneScreen.addEventListener('change', syncCompactUi);
     tabletScreen.addEventListener('change', syncCompactUi);
@@ -368,6 +437,7 @@ export class Hud {
       (e) => {
         this.releaseBeforePress = this.lastRelease;
         this.press = { at: performance.now(), x: e.clientX, y: e.clientY };
+        if (this.treasuryOpen && !this.treasury!.root.contains(e.target as Node)) this.closeTreasury();
       },
       { capture: true, passive: true },
     );
@@ -409,6 +479,26 @@ export class Hud {
     });
     this.restock.addEventListener('click', () => actions.reroll());
     this.marchButton.addEventListener('click', () => actions.marchOn());
+    this.pledgeBody.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement).closest<HTMLElement>('[data-vow], [data-veteran]');
+      if (!target) return;
+      if (target.dataset.veteran !== undefined) actions.enlistVeteran(target.getAttribute('aria-pressed') !== 'true');
+      else if (target.getAttribute('aria-checked') !== 'true') actions.swearVow(vowOf(target));
+    });
+    this.pledgeBody.addEventListener('keydown', (e) => this.onVowKey(e));
+    const readHeraldry = (e: Event) => this.readHeraldry(e.target as Element);
+    this.boons.addEventListener('pointerover', readHeraldry);
+    this.boons.addEventListener('focusin', readHeraldry);
+    this.boons.addEventListener('pointerleave', () => this.hideReadout());
+    this.boons.addEventListener('focusout', () => this.hideReadout());
+    const captionRoll = (e: Event) => this.captionRoll(e.target as Element);
+    this.rollList.addEventListener('pointerover', captionRoll);
+    this.rollList.addEventListener('focusin', captionRoll);
+    this.rollList.addEventListener('click', captionRoll);
+    this.rollList.addEventListener('pointerleave', () => (this.rollCaption.textContent = this.rollIdle));
+    this.rollList.addEventListener('focusout', (e) => {
+      if (!this.rollList.contains(e.relatedTarget as Node | null)) this.rollCaption.textContent = this.rollIdle;
+    });
   }
 
   get titleOpen(): boolean {
@@ -423,12 +513,34 @@ export class Hud {
     return !this.menu.hidden;
   }
 
+  get treasuryOpen(): boolean {
+    return !!this.treasury?.root.classList.contains('is-open');
+  }
+
+  closeTreasury(): void {
+    if (!this.treasury) return;
+    this.treasury.root.classList.remove('is-open');
+    this.treasury.toggle.setAttribute('aria-expanded', 'false');
+  }
+
+  private toggleTreasury(): void {
+    if (!this.treasury) return;
+    const open = !this.treasuryOpen;
+    this.treasury.root.classList.toggle('is-open', open);
+    this.treasury.toggle.setAttribute('aria-expanded', String(open));
+  }
+
+  refreshArmory(game: Game): void {
+    this.buildArmory(game);
+  }
+
   showMenu(game: Game, run: RunState): void {
     this.menuExits.before(this.settings);
     this.menu.hidden = false;
     this.syncBackdrop();
     const wave = game.wavesStarted ? `wave ${game.wavesStarted} of ${game.totalWaves}` : 'before the first wave';
-    const purse = run.crowns ? ` ${countCrowns(run.crowns)} saved for the market.` : '';
+    const crowns = run.status === 'battle' ? run.crowns - game.crownsSpent : run.crowns;
+    const purse = crowns ? ` ${countCrowns(crowns)} in the purse.` : '';
     this.menuDetail.textContent = `Battle ${run.battle + 1} of ${run.battles.length}: ${game.level.name}, ${wave}. ${countLives(game.lives)} left.${purse}`;
     const abandon = byId('menu-abandon');
     abandon.textContent = 'Abandon this run';
@@ -459,21 +571,47 @@ export class Hud {
   setBattle(game: Game, run: RunState): void {
     this.levelName.textContent = game.level.name;
     this.runProgress.textContent = `Battle ${run.battle + 1} of ${run.battles.length}`;
+    this.vow = run.status === 'battle' ? run.vow : null;
     this.resetCaches(game);
     this.buildArmory(game);
     this.buildAbilities(game);
-    this.boons.hidden = this.menuBoons.hidden = run.boons.length === 0;
-    const boonItems = summarizeBoons(run.boons)
-      .map(
-        ({ id, count }) =>
-          `<li title="${BOONS[id].description}">${icon(boonIcon(BOONS[id]), 'boon__icon')}<strong>${BOONS[id].name}</strong>${count > 1 ? ` ×${count}` : ''}<span>${BOONS[id].description}</span></li>`,
-      )
-      .join('');
-    this.boonList.innerHTML = boonItems;
-    this.menuBoons.innerHTML = `<h3>Boons</h3><ul>${boonItems}</ul>`;
+    this.renderHeraldry(run.boons);
     this.help.classList.toggle('is-retired', run.battle !== 0);
     this.startCoaching(run.battle === 0 && run.status !== 'reward');
     if (run.status !== 'reward') this.playIntro(game, run);
+  }
+
+  private renderHeraldry(boons: readonly string[]): void {
+    const held = boons.length > 0;
+    this.boons.hidden = this.menuBoons.hidden = !held;
+    if (!held) {
+      this.boonArms.innerHTML = this.boonMedals.innerHTML = this.menuBoons.innerHTML = '';
+      return;
+    }
+    const arms = armsOf(boons);
+    const medals = medalsSvg(arms.honours, liveryOf(arms));
+    this.boonArms.innerHTML = shieldSvg(arms, { size: 'panel', titles: false })
+      .replace('role="img"', 'role="group"')
+      .replace(/ data-boon="([^"]+)"/g, (_, id: string) => ` tabindex="0" role="img" aria-label="${escapeSvgText(BOONS[id] ? `${BOONS[id].name}: ${BOONS[id].description}` : id)}" data-boon="${id}"`);
+    this.boonMedals.innerHTML = medals.replaceAll('<svg class="medal"', '<svg class="medal" tabindex="0"');
+    const reserve = arms.hidden.length;
+    const readAll = isTouchUi() ? 'the menu lists them all' : 'Esc to read them all';
+    this.boonCaption.innerHTML = `${countBoons(boons.length)}${reserve ? ` · ${boons.length - reserve} on the shield <span class="boons__hint">(${readAll})</span>` : ''}`;
+    this.hideReadout();
+    this.menuBoons.innerHTML = renderMenuArms(boons, arms, medals);
+  }
+
+  private readHeraldry(target: Element): void {
+    const el = target.closest<SVGElement>('[data-boon], [data-honour]');
+    const boon = el?.dataset.boon ? BOONS[el.dataset.boon] : undefined;
+    const honour = el?.dataset.honour ? HONOURS[el.dataset.honour as HonourKind] : undefined;
+    if (!boon && !honour) return this.hideReadout();
+    this.boonReadout.innerHTML = boon ? `<strong>${boon.name}.</strong> ${boon.description}` : `<strong>${honour!.name}.</strong> ${honour!.rule}`;
+    this.boonReadout.hidden = false;
+  }
+
+  private hideReadout(): void {
+    this.boonReadout.hidden = true;
   }
 
   private startCoaching(on: boolean): void {
@@ -500,7 +638,12 @@ export class Hud {
     this.costButtons = [];
     this.actionKind = undefined;
     this.actionCost = NaN;
+    this.actionVeteran = false;
     this.notedWave = -1;
+    this.shownVow = '';
+    this.vowState = null;
+    this.shownBells = -1;
+    this.shownVeteranKills = NaN;
     this.hideEnemyNote();
     this.clearLesson();
   }
@@ -595,11 +738,54 @@ export class Hud {
       this.shownTotalWaves = game.totalWaves;
       this.waveTotal.innerHTML = `<span class="wave-of">of </span><span class="wave-slash">/</span>${game.totalWaves}`;
     }
+    this.updateBells(game);
+    this.updateVow(game);
     this.updateCouncil(game, state);
     this.updateArmory(game, state);
     this.updateAbilities(game, state);
+    this.updateTreasury(game, state);
     this.updateInspector(game, state);
     this.updateActionBar(game, state);
+  }
+
+  private updateBells(game: Game): void {
+    const left = game.alarmLeft > 0 ? Math.ceil(game.alarmLeft) : 0;
+    if (left === this.shownBells) return;
+    if (left && !(this.shownBells > 0)) this.bells.title = `Bell-Ringers: every tower shoots ${percent(game.rules.alarmRate)} faster`;
+    this.shownBells = left;
+    this.bells.hidden = left === 0;
+    this.bellsLeft.textContent = `${left}s`;
+  }
+
+  private updateVow(game: Game): void {
+    const id = this.vow;
+    if (!id) {
+      this.vowStatus.hidden = true;
+      this.app.classList.remove('has-vow');
+      return;
+    }
+    const leaks = Math.max(0, (game.loadout.lives ?? game.level.lives) - game.lives);
+    const progress = vowProgress(id, { leaks, earlyCalls: game.stats.earlyCalls, towers: game.towers.length });
+    const key = `${progress.state}|${progress.label}`;
+    if (key === this.shownVow) return;
+    this.shownVow = key;
+    const spec = VOWS[id];
+    this.vowStatus.hidden = false;
+    this.app.classList.add('has-vow');
+    this.vowStatus.className = `vow is-${progress.state}`;
+    this.vowStatus.title = `${spec.name}: ${spec.terms}`;
+    this.vowStatus.innerHTML = `${icon('banner', 'vow__icon')}<span class="vow__name">${spec.name}</span><span class="vow__sep" aria-hidden="true">·</span><span class="vow__progress">${progress.label}</span>`;
+    const was = this.vowState;
+    this.vowState = progress.state;
+    if (was === null || was === progress.state) return;
+    if (progress.state === 'broken') {
+      const cost = spec.penalty ? ` Winning now costs ${countCrowns(spec.penalty)}.` : '';
+      this.toast(`Vow broken: a foe reached the walls.${cost}`, 'warning');
+      this.announce(`Vow broken: a foe reached the walls.${cost}`);
+    } else if (progress.state === 'kept') {
+      this.toast(`${spec.name}: kept. +${countCrowns(spec.reward)} if you win.`, 'success');
+      this.announce(`${spec.name}: kept. +${countCrowns(spec.reward)} if you win.`);
+    }
   }
 
   private pulseGold(gold: number): void {
@@ -712,11 +898,14 @@ export class Hud {
     }
     this.endingTitle.textContent = title;
     this.endingDetail.textContent = detail;
+    this.showArmsCard(run);
     this.endingTrack.innerHTML = renderTrack(run);
     this.endingEarnings.hidden = !reward || !run.earned;
     this.endingEarnings.innerHTML = reward && run.earned ? renderEarnings(run.earned, run.carried) : '';
-    this.endingFree.hidden = this.endingMarket.hidden = this.endingMarch.hidden = !reward;
+    this.endingFree.hidden = this.endingMarket.hidden = this.endingMarch.hidden = this.endingPledge.hidden = !reward;
+    this.endingMiniArms.hidden = true;
     this.endingStatus.textContent = '';
+    this.hideHonourToast();
     this.endingRewards.classList.add('is-arriving');
     this.endingShop.classList.add('is-arriving');
     if (reward) this.renderMarket(run);
@@ -735,8 +924,7 @@ export class Hud {
   }
 
   updateReward(run: RunState, message: string): void {
-    const focused = document.activeElement as HTMLElement | null;
-    const key = focused?.dataset.shop !== undefined ? `[data-shop="${focused.dataset.shop}"]` : focused?.dataset.reward !== undefined ? `[data-reward="${focused.dataset.reward}"]` : null;
+    const key = focusKey(document.activeElement as HTMLElement | null);
     const before = Number(this.purseCount.textContent);
     this.endingRewards.classList.remove('is-arriving');
     this.endingShop.classList.toggle('is-arriving', message.startsWith('Restocked'));
@@ -749,6 +937,90 @@ export class Hud {
     if (target) target.focus({ preventScroll: true });
     if (!freeTaken && run.freeTaken) this.revealMarket();
     this.endingStatus.textContent = `${message} ${countCrowns(run.crowns)} left.`;
+  }
+
+  honourGained(h: HonourKind): void {
+    const run = this.rewardRun;
+    if (!run || this.ending.hidden) return;
+    const spec = HONOURS[h];
+    this.renderMiniArms(run, true);
+    this.endingMiniArms.querySelector(`[data-honour="${h}"]`)?.classList.add('is-fresh');
+    this.restartAnimation(this.endingMiniArms, 'is-honoured');
+    window.clearTimeout(this.honourPopTimer);
+    this.honourPopTimer = window.setTimeout(() => this.endingMiniArms.classList.remove('is-honoured'), 1200);
+    const livery = liveryOf(armsOf(run.boons));
+    const toast = this.honourToast;
+    toast.style.setProperty('--ribbon', tinctureCss(livery?.colour ?? 'azure'));
+    toast.style.setProperty('--ribbon-ink', tinctureCss(livery?.metal ?? 'or'));
+    toast.style.setProperty('--toast-top', `${Math.max(this.endingHead.offsetTop + this.endingHead.offsetHeight, this.endingCard.scrollTop + 12)}px`);
+    toast.style.setProperty('--toast-left', `${this.endingHead.offsetLeft}px`);
+    toast.innerHTML = `${medalsSvg([h], livery).replace('class="medal"', 'class="medal is-new"')}<strong>${spec.name}</strong><span>${spec.rule}</span>`;
+    toast.hidden = false;
+    this.endingCard.classList.add('is-proclaiming');
+    this.restartAnimation(this.honourToast, 'is-showing');
+    window.clearTimeout(this.honourToastTimer);
+    this.honourToastTimer = window.setTimeout(() => this.hideHonourToast(), HONOUR_TOAST_MS);
+    this.endingStatus.textContent = `${this.endingStatus.textContent} ${spec.name}: ${spec.rule}`.trim();
+  }
+
+  private hideHonourToast(): void {
+    window.clearTimeout(this.honourToastTimer);
+    this.honourToast.hidden = true;
+    this.honourToast.classList.remove('is-showing');
+    this.endingCard.classList.remove('is-proclaiming');
+  }
+
+  private renderMiniArms(run: RunState, glint = false): void {
+    this.endingMiniArms.hidden = run.boons.length === 0;
+    if (!run.boons.length) {
+      this.endingMiniArms.innerHTML = '';
+      return;
+    }
+    const arms = armsOf(run.boons);
+    const medals = arms.honours.length ? `<span class="ending__medals">${medalsSvg(arms.honours, liveryOf(arms))}</span>` : '';
+    this.endingMiniArms.innerHTML = shieldSvg(arms, { size: 'mini', glint }) + medals;
+  }
+
+  private showArmsCard(run: RunState): void {
+    const shown = run.status !== 'reward' && run.boons.length > 0;
+    this.armsCard.hidden = !shown;
+    (shown ? this.armsCardText : this.endingHead).append(this.seedLine);
+    if (!shown) return;
+    const arms = armsOf(run.boons);
+    const livery = liveryOf(arms);
+    this.armsCardShield.innerHTML = shieldSvg(arms, { size: 'large' });
+    this.armsCardHeading.textContent = run.status === 'lost' ? 'The arms you bore' : 'Your arms';
+    this.armsCardBlazon.textContent = blazonOf(arms);
+    this.armsCardHonours.hidden = arms.honours.length === 0;
+    this.armsCardHonours.innerHTML = arms.honours.map((h) => `<li>${medalsSvg([h], livery)}<span>${HONOURS[h].name}</span></li>`).join('');
+    const reserve = arms.hidden.length;
+    this.armsCardReserve.hidden = reserve === 0;
+    this.armsCardReserve.textContent = `Plus ${reserve} more ${reserve === 1 ? 'boon' : 'boons'} the shield has no room for.`;
+  }
+
+  private renderPledge(run: RunState): void {
+    const veteran = run.veteran
+      ? `<button type="button" class="pledge__veteran" data-veteran aria-pressed="${run.veteran.enlisted}"><span class="pledge__icon" aria-hidden="true">${icon(run.veteran.kind)}${icon('laurel', 'pledge__laurel')}</span><span class="pledge__who"><span class="visually-hidden">Enlist </span>${veteranLabel(run.veteran)}</span><span class="pledge__state" aria-hidden="true">${run.veteran.enlisted ? 'Enlisted' : 'Left behind'}</span></button>`
+      : '';
+    const vows = [null, ...VOW_ORDER]
+      .map((id) => {
+        const checked = id === run.vow;
+        const label = id ? `${VOWS[id].name}<span class="pledge__stakes">${icon('crown', 'pledge__crown')}${stakesOf(id)}</span>` : 'No vow';
+        return `<button type="button" role="radio" class="pledge__vow" data-vow="${id ?? ''}" aria-checked="${checked}" tabindex="${checked ? 0 : -1}">${label}</button>`;
+      })
+      .join('');
+    this.pledgeBody.innerHTML = `${veteran}<div class="pledge__vows" role="radiogroup" aria-label="Vow for the next battle">${vows}</div><p class="pledge__terms">${vowTerms(run.vow)}</p>`;
+  }
+
+  private onVowKey(e: KeyboardEvent): void {
+    const step = GRAPHICS_KEY_STEPS[e.key];
+    const current = (e.target as HTMLElement).closest<HTMLElement>('[data-vow]');
+    if (step === undefined || !current) return;
+    e.preventDefault();
+    const chips = [...this.pledgeBody.querySelectorAll<HTMLElement>('[data-vow]')];
+    const target = chips[(chips.indexOf(current) + step + chips.length) % chips.length];
+    target.focus();
+    this.actions.swearVow(vowOf(target));
   }
 
   denyPurchase(index: number | null, message: string): void {
@@ -772,6 +1044,9 @@ export class Hud {
   }
 
   private renderMarket(run: RunState): void {
+    this.rewardRun = run;
+    this.renderMiniArms(run);
+    this.renderPledge(run);
     const taken = run.freeChoice;
     this.endingRewards.classList.toggle('is-taken', run.freeTaken);
     const preview = (reward: Reward) => previewReward(reward, run, this.built, PREVIEW_LINES);
@@ -792,7 +1067,10 @@ export class Hud {
     const next = LEVELS.find((l) => l.id === run.battles[run.battle + 1])?.name ?? 'the next battle';
     this.marchLabel.textContent = `March to ${next}`;
     this.marchButton.disabled = !run.freeTaken;
-    this.marchNote.textContent = run.freeTaken ? (run.crowns ? `Your ${countCrowns(run.crowns)} ${run.crowns === 1 ? 'travels' : 'travel'} with you.` : 'Ready when you are.') : 'Take your free reward first.';
+    const spend = run.crowns ? ` Spend ${run.crowns === 1 ? 'it' : 'them'} in battle on ${spendHint(run, isTouchUi())}.` : '';
+    const travel = run.crowns ? `Your ${countCrowns(run.crowns)} ${run.crowns === 1 ? 'travels' : 'travel'} with you.${spend}` : 'Ready when you are.';
+    const sworn = run.vow ? ` Sworn: ${VOWS[run.vow].name}.` : '';
+    this.marchNote.textContent = (run.freeTaken ? travel : 'Take your free reward first.') + sworn;
   }
 
   private pulsePurse(): void {
@@ -805,6 +1083,8 @@ export class Hud {
 
   hideEnding(): void {
     this.ending.hidden = true;
+    this.rewardRun = null;
+    this.hideHonourToast();
     this.syncBackdrop();
   }
 
@@ -835,7 +1115,8 @@ export class Hud {
     byId('run-summary').innerHTML = unknown + shared + saved;
     this.daily.hidden = linked !== null;
     this.showMuster(run, records, seeds.daily);
-    byId('records').textContent = describeRecords(records);
+    this.showCrest(records);
+    this.showRoll(records);
     (linked !== null ? this.startLinked : run ? continueRun : newRun).focus({ preventScroll: true });
   }
 
@@ -847,6 +1128,41 @@ export class Hud {
     const today = records.daily?.day === dayKey() ? records.daily : undefined;
     const result = today ? (today.won ? ' You held it today.' : ` Today you reached battle ${today.reached} of ${RUN_LENGTH}.`) : '';
     this.musterNote.textContent = marching ? `Your saved run is today’s muster, ${seedName(daily)}.` : `The same five battles for everyone; a new muster at ${nextMusterTime()}.${result}`;
+  }
+
+  private showCrest(records: RunRecords): void {
+    const win = lastWin(records);
+    if (!win) {
+      this.titleCrest.innerHTML = this.kingsCrest;
+      return;
+    }
+    const arms = armsOf(win.boons);
+    this.titleCrest.innerHTML = shieldSvg(arms, { size: 'large', titles: false, label: `Your arms from ${seedName(win.seed)}: ${blazonOf(arms)}` });
+  }
+
+  private showRoll(records: RunRecords): void {
+    const shown = document.documentElement.classList.contains(COMPACT_UI_CLASS) ? ROLL_SHOWN_COMPACT : ROLL_SHOWN;
+    const entries = (records.roll ?? []).slice(0, shown);
+    const line = describeRecords(records);
+    this.rollEntries = entries;
+    byId('records').textContent = line;
+    this.roll.hidden = !line && entries.length === 0;
+    this.roll.classList.toggle('has-arms', entries.length > 0);
+    this.rollList.innerHTML = entries
+      .map((entry, i) => {
+        const crown = entry.won ? icon('crown', 'roll__crown') : '';
+        const shield = shieldSvg(armsOf(entry.boons), { size: 'tiny', label: describeRollEntry(entry) });
+        return `<li><button type="button" class="roll__entry ${entry.won ? 'is-won' : 'is-fallen'}" data-roll="${i}">${shield}${crown}</button></li>`;
+      })
+      .join('');
+    const win = lastWin(records);
+    this.rollIdle = win ? `Your crest bears the arms you won with on ${seedName(win.seed)}.` : '';
+    this.rollCaption.textContent = this.rollIdle;
+  }
+
+  private captionRoll(target: Element): void {
+    const entry = this.rollEntries[Number(target.closest<HTMLElement>('[data-roll]')?.dataset.roll)];
+    this.rollCaption.textContent = entry ? describeRollEntry(entry) : this.rollIdle;
   }
 
   private confirmOverSaved(button: HTMLButtonElement, start: () => void): void {
@@ -1037,9 +1353,11 @@ export class Hud {
   }
 
   private buildArmory(game: Game): void {
-    this.app.style.setProperty('--tiles', String(game.loadout.towers.length));
+    const veteran = game.veteran;
+    this.app.style.setProperty('--tiles', String(game.loadout.towers.length + (veteran ? 1 : 0)));
     this.armory.replaceChildren();
     this.forgeButtons.clear();
+    this.veteranForge = null;
     game.loadout.towers.forEach((kind, i) => {
       const spec = TOWERS[kind];
       const button = document.createElement('button');
@@ -1060,6 +1378,18 @@ export class Hud {
         affordable: null,
       });
     });
+    if (veteran) this.addVeteranForge(veteran);
+  }
+
+  private addVeteranForge(order: VeteranOrder): void {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'forge forge--veteran';
+    button.setAttribute('aria-pressed', 'false');
+    button.innerHTML = `<kbd>V</kbd><span class="forge__icon forge__icon--veteran">${icon(order.kind)}${icon('laurel', 'forge__laurel')}</span><span class="forge__name">Veteran ${veteranRank(order)}</span><span class="forge__cost">Free</span><span class="forge__desc">${veteranRecord(order)}</span>`;
+    button.addEventListener('click', () => this.actions.toggleVeteran());
+    this.armory.appendChild(button);
+    this.veteranForge = { button, pressed: null, disabled: null };
   }
 
   private buildAbilities(game: Game): void {
@@ -1071,6 +1401,60 @@ export class Hud {
     }
     const mark = this.addAbilityButton('mark', MARK_KEY, 'mark', MARK_NAME, `${MARK_DESCRIPTION} Recovers in ${game.markCooldown} seconds.`, () => this.actions.selectMark());
     mark.classList.add('ability--mark');
+    this.buildTreasury(game);
+    this.app.style.setProperty('--ability-rows', String(game.loadout.abilities.length + 1));
+    this.app.style.setProperty('--treasury', this.treasury ? '1' : '0');
+  }
+
+  private buildTreasury(game: Game): void {
+    this.treasury = null;
+    if (!game.loadout.crowns) return;
+    const root = document.createElement('div');
+    root.className = 'treasury';
+    const muster = game.loadout.abilities.length
+      ? `<button type="button" class="treasury__action" data-treasury="muster"><kbd>T</kbd><span class="treasury__name">Muster</span><span class="treasury__terms"></span></button>`
+      : '';
+    root.innerHTML = `<button type="button" class="treasury__toggle" aria-expanded="false" aria-controls="treasury-menu">${icon('crown', 'treasury__crown')}<span class="treasury__badge" aria-hidden="true"></span></button>
+      <div id="treasury-menu" class="treasury__menu" role="group" aria-label="Treasury">
+        <p class="treasury__purse">${icon('crown', 'treasury__icon')}<span></span></p>
+        <button type="button" class="treasury__action" data-treasury="levy"><kbd>G</kbd><span class="treasury__name">Levy</span><span class="treasury__terms"></span></button>
+        ${muster}
+      </div>`;
+    const toggle = root.querySelector<HTMLButtonElement>('.treasury__toggle')!;
+    toggle.addEventListener('click', () => this.toggleTreasury());
+    root.querySelector('.treasury__menu')!.addEventListener('click', (e) => {
+      const action = (e.target as HTMLElement).closest<HTMLElement>('[data-treasury]')?.dataset.treasury;
+      if (!action) return;
+      this.closeTreasury();
+      if (action === 'levy') this.actions.levy();
+      else this.actions.musterReserves();
+    });
+    this.abilityBar.appendChild(root);
+    this.treasury = {
+      root,
+      toggle,
+      badge: root.querySelector('.treasury__badge')!,
+      purse: root.querySelector('.treasury__purse span')!,
+      levy: root.querySelector('[data-treasury="levy"]')!,
+      muster: root.querySelector('[data-treasury="muster"]'),
+      shown: '',
+    };
+  }
+
+  private updateTreasury(game: Game, state: HudState): void {
+    const t = this.treasury;
+    if (!t) return;
+    if (state.buildKind || state.abilityKind || state.marking || state.veteranArmed) this.closeTreasury();
+    const canLevy = game.canLevy();
+    const canMuster = game.canMusterReserves();
+    const key = `${game.crownsLeft}|${game.leviesLeft}|${canLevy}|${canMuster}|${game.over}`;
+    if (key === t.shown) return;
+    t.shown = key;
+    t.badge.textContent = String(game.crownsLeft);
+    t.toggle.setAttribute('aria-label', `Treasury: ${countCrowns(game.crownsLeft)}`);
+    t.purse.textContent = `${countCrowns(game.crownsLeft)} in the purse`;
+    offer(t.levy, canLevy, `${countCrowns(LEVY_CROWNS)} → ${LEVY_GOLD} gold · ${game.leviesLeft} left`, levyRefusal(game));
+    if (t.muster) offer(t.muster, canMuster, `${countCrowns(MUSTER_CROWNS)} · ready every ability`, musterRefusal(game));
   }
 
   private addAbilityButton(slot: AbilitySlot, key: string, glyph: IconName, name: string, description: string, onClick: () => void): HTMLButtonElement {
@@ -1079,14 +1463,16 @@ export class Hud {
     button.className = 'ability';
     button.title = description;
     button.setAttribute('aria-pressed', 'false');
-    button.innerHTML = `<span class="ability__fill"></span><kbd>${key}</kbd><span class="ability__name">${icon(glyph)}<span class="ability__label">${name}</span></span><span class="ability__time"></span>`;
+    button.innerHTML = `<span class="ability__fill"></span><kbd>${key}</kbd><span class="ability__name">${icon(glyph)}<span class="ability__label">${name}</span></span><span class="ability__count" role="img" hidden></span><span class="ability__time"></span>`;
     button.addEventListener('click', onClick);
     this.abilityBar.appendChild(button);
     this.abilityButtons.set(slot, {
       button,
       fill: button.querySelector('.ability__fill')!,
       time: button.querySelector('.ability__time')!,
+      count: button.querySelector('.ability__count')!,
       charge: NaN,
+      charges: NaN,
       status: '',
       ready: null,
       pressed: null,
@@ -1095,6 +1481,18 @@ export class Hud {
   }
 
   private updateArmory(game: Game, state: HudState): void {
+    if (!!game.veteran !== !!this.veteranForge) this.buildArmory(game);
+    const vf = this.veteranForge;
+    if (vf) {
+      if (state.veteranArmed !== vf.pressed) {
+        vf.pressed = state.veteranArmed;
+        vf.button.setAttribute('aria-pressed', String(state.veteranArmed));
+      }
+      if (game.over !== vf.disabled) {
+        vf.disabled = game.over;
+        vf.button.disabled = game.over;
+      }
+    }
     for (const [kind, forge] of this.forgeButtons) {
       const cost = game.costOf(kind);
       const affordable = game.gold >= cost;
@@ -1107,7 +1505,7 @@ export class Hud {
         forge.disabled = disabled;
         forge.button.disabled = disabled;
       }
-      const pressed = state.buildKind === kind;
+      const pressed = state.buildKind === kind && !state.veteranArmed;
       if (pressed !== forge.pressed) {
         forge.pressed = pressed;
         forge.button.setAttribute('aria-pressed', String(pressed));
@@ -1133,18 +1531,28 @@ export class Hud {
       const left = mark ? game.markCooldownLeft : game.abilityCooldowns[slot];
       const ready = mark ? game.markReady : game.abilityReady(slot);
       const cooldown = mark ? game.markCooldown : game.abilitySpec(slot).cooldown;
+      const charges = mark ? Number(ready) : game.abilityCharges[slot];
       if (ready !== ability.ready) {
-        if (ability.ready === false && ready) this.restartAnimation(ability.button, 'just-ready');
         ability.ready = ready;
         ability.button.disabled = !ready;
         ability.button.classList.toggle('is-ready', ready);
+      }
+      if (charges !== ability.charges) {
+        if (charges > ability.charges) this.restartAnimation(ability.button, 'just-ready');
+        ability.charges = charges;
+        const max = mark ? 1 : game.maxCharges(slot);
+        ability.count.hidden = max <= 1;
+        if (max > 1) {
+          ability.count.innerHTML = '<i></i>'.repeat(charges) + '<i class="is-spent"></i>'.repeat(max - charges);
+          ability.count.setAttribute('aria-label', `${charges} of ${max} charges`);
+        }
       }
       const pressed = mark ? state.marking : state.abilityKind === slot;
       if (pressed !== ability.pressed) {
         ability.pressed = pressed;
         ability.button.setAttribute('aria-pressed', String(pressed));
       }
-      const charge = ready ? 1000 : Math.floor((1 - left / cooldown) * 1000);
+      const charge = left > 0 ? Math.floor((1 - left / cooldown) * 1000) : 1000;
       if (charge !== ability.charge) {
         ability.charge = charge;
         const value = String(charge / 1000);
@@ -1173,12 +1581,14 @@ export class Hud {
       this.rendered.delete('inspector');
       return;
     }
-    if (!isUnchanged(this.inspected, tower)) {
+    const refund = game.sellValue(tower);
+    if (!isUnchanged(this.inspected, tower, refund)) {
       if (this.inspected?.tower !== tower) this.rendered.delete('inspector');
-      this.inspected = { tower, stats: tower.stats, buff: tower.buff, tier: tower.tier, branch: tower.branch, mode: tower.targetMode, invested: tower.invested };
+      this.inspected = { tower, stats: tower.stats, buff: tower.buff, tier: tower.tier, branch: tower.branch, mode: tower.targetMode, invested: tower.invested, refund };
       if (this.setHtml('inspector', this.inspector, renderInspector(game, tower))) {
         this.inspectorChangedAt = performance.now();
         this.sellArmedAt = 0;
+        this.shownVeteranKills = NaN;
         this.costButtons = [...this.inspector.querySelectorAll<HTMLButtonElement>('[data-cost]')].map((button) => ({
           button,
           cost: Number(button.dataset.cost),
@@ -1187,6 +1597,7 @@ export class Hud {
         }));
       }
     }
+    this.updateVeteranKills(game, tower);
     for (const entry of this.costButtons) {
       const shortfall = Math.max(0, entry.cost - game.gold);
       if (shortfall !== entry.shortfall) {
@@ -1202,16 +1613,30 @@ export class Hud {
     }
   }
 
+  private updateVeteranKills(game: Game, tower: Tower): void {
+    const record = game.stats.towers.get(tower.id);
+    if (!record?.veteranOf) return;
+    const kills = record.kills + (record.carriedKills ?? 0);
+    if (kills === this.shownVeteranKills) return;
+    this.shownVeteranKills = kills;
+    const shown = this.inspector.querySelector('.veteran-line__kills');
+    if (shown) shown.textContent = countKills(kills);
+  }
+
   private updateActionBar(game: Game, state: HudState): void {
     const kind = state.buildKind ?? state.abilityKind ?? (state.marking ? 'mark' : null);
+    const veteran = state.veteranArmed && game.veteran?.kind === state.buildKind ? game.veteran : null;
     const cost = state.buildKind ? game.costOf(state.buildKind) : NaN;
-    if (kind === this.actionKind && Object.is(cost, this.actionCost)) return;
+    if (kind === this.actionKind && Object.is(cost, this.actionCost) && !!veteran === this.actionVeteran) return;
     this.actionKind = kind;
     this.actionCost = cost;
+    this.actionVeteran = !!veteran;
     this.actionBar.hidden = kind === null;
     this.dock.classList.toggle('is-acting', kind !== null);
     this.app.classList.toggle('is-acting', kind !== null);
-    if (state.buildKind) {
+    if (veteran) {
+      this.setHtml('action-info', this.actionInfo, renderActionInfo(veteran.kind, `Veteran ${veteranRank(veteran)}`, veteranRecord(veteran), 0));
+    } else if (state.buildKind) {
       const spec = TOWERS[state.buildKind];
       this.setHtml('action-info', this.actionInfo, renderActionInfo(state.buildKind, spec.name, spec.description, cost));
     } else if (state.abilityKind) {
@@ -1274,7 +1699,7 @@ export class Hud {
   }
 }
 
-function isUnchanged(seen: InspectedTower | null, tower: Tower): boolean {
+function isUnchanged(seen: InspectedTower | null, tower: Tower, refund: number): boolean {
   return (
     !!seen &&
     seen.tower === tower &&
@@ -1283,7 +1708,8 @@ function isUnchanged(seen: InspectedTower | null, tower: Tower): boolean {
     seen.tier === tower.tier &&
     seen.branch === tower.branch &&
     seen.mode === tower.targetMode &&
-    seen.invested === tower.invested
+    seen.invested === tower.invested &&
+    seen.refund === refund
   );
 }
 
@@ -1318,7 +1744,7 @@ function renderActionInfo(iconName: IconName, name: string, description: string,
 function renderRewardBody(reward: Reward, preview: string[]): string {
   const info = describeReward(reward);
   const lines = preview.length ? `<span class="reward__preview">${preview.map((line) => `<span>${line}</span>`).join('')}</span>` : '';
-  return `${icon(rewardIcon(reward), 'reward__glyph')}
+  return `${rewardGlyph(reward)}
     <span class="reward__head"><span class="reward__name">${info.name}</span> <span class="reward__kind">${rewardKind(reward)}</span></span>
     <span class="reward__desc">${emphasize(info.description)}</span>
     ${lines}`;
@@ -1373,18 +1799,26 @@ function rewardKind(reward: Reward): string {
 
 function renderEarnings(earned: Earnings, carried: number): string {
   const perfect = earningsFor(1, 1, 0).livesKept;
-  const parts = [`+${earned.win}&nbsp;victory`];
-  if (earned.livesKept >= perfect) parts.push(`+${earned.livesKept}&nbsp;no lives lost`);
-  else if (earned.livesKept) parts.push(`+${earned.livesKept}&nbsp;only ${earned.leaks ? countLives(earned.leaks) : 'a few lives'} lost`);
-  if (earned.early) parts.push(`+${earned.early}&nbsp;for calling waves early`);
-  if (carried) parts.push(`+${carried}&nbsp;saved from before`);
+  const gain = (text: string) => `<span>${text}</span>`;
+  const loss = (text: string) => `<span class="earnings__loss">${text}</span>`;
+  const parts = [gain(`+${earned.win}&nbsp;victory`)];
+  if (earned.livesKept >= perfect) parts.push(gain(`+${earned.livesKept}&nbsp;no lives lost`));
+  else if (earned.livesKept) parts.push(gain(`+${earned.livesKept}&nbsp;only ${earned.leaks ? countLives(earned.leaks) : 'a few lives'} lost`));
+  if (earned.early) parts.push(gain(`+${earned.early}&nbsp;for calling waves early`));
+  const vow = earned.vow;
+  if (vow?.kept) parts.push(gain(`+${vow.crowns}&nbsp;kept ${VOWS[vow.id].name}`));
+  else if (vow && vow.crowns < 0) parts.push(loss(`−${-vow.crowns}&nbsp;broke ${VOWS[vow.id].name}`));
+  if (earned.spent) parts.push(loss(`−${earned.spent}&nbsp;spent in battle`));
+  const before = carried + earned.spent;
+  if (before) parts.push(gain(`+${before}&nbsp;saved from before`));
   const tips: string[] = [];
+  if (vow && !vow.kept && vow.crowns === 0) tips.push(vow.id === 'third-bell' ? `${VOWS[vow.id].name} needs ${THIRD_BELL_CALLS} early calls` : `${VOWS[vow.id].name} was not kept`);
   if (earned.livesKept < perfect) tips.push(`a flawless defense pays&nbsp;+${perfect}`);
   const callsPerCrown = [...Array(12).keys()].find((n) => earningsFor(1, 1, n).early > 0);
   if (!earned.early && callsPerCrown) tips.push(`every ${callsPerCrown} waves you call early adds&nbsp;+1`);
   const tip = tips.length ? `<span class="earnings__tip">Next time: ${tips.join('; ')}.</span>` : '';
-  const headline = carried ? `${countCrowns(earned.total + carried)} to spend` : `${countCrowns(earned.total)} earned`;
-  return `<p>${icon('crown', 'earnings__icon')}<span><strong>${headline}</strong> <span class="earnings__parts">${parts.map((p) => `<span>${p}</span>`).join('<span aria-hidden="true"> · </span>')}</span></span></p>${tip}`;
+  const headline = before ? `${countCrowns(earned.total + carried)} to spend` : `${countCrowns(earned.total)} earned`;
+  return `<p>${icon('crown', 'earnings__icon')}<span><strong>${headline}</strong> <span class="earnings__parts">${parts.join('<span aria-hidden="true"> · </span>')}</span></span></p>${tip}`;
 }
 
 function rewardDetail(run: RunState): string {
@@ -1394,19 +1828,9 @@ function rewardDetail(run: RunState): string {
   return `${lives} Nothing left to spend. March on when ready.`;
 }
 
-function rewardIcon(reward: Reward): IconName {
-  if (reward.type === 'boon') return boonIcon(BOONS[reward.id]);
-  return reward.kind;
-}
-
-function boonIcon(boon: BoonSpec): IconName {
-  const scope = boon.scope;
-  if ('category' in scope) return CATEGORY_ICON[scope.category];
-  if ('tower' in scope) return scope.tower;
-  if ('allTowers' in scope) return 'hammer';
-  if ('ability' in scope) return scope.ability;
-  if ('anyAbility' in scope) return 'hourglass';
-  return boon.kingdom?.lives ? 'shield' : 'coin';
+function rewardGlyph(reward: Reward): string {
+  if (reward.type === 'boon') return `<span class="reward__glyph reward__glyph--arms">${chargeGlyph(reward.id)}</span>`;
+  return icon(reward.kind, 'reward__glyph');
 }
 
 function boonTarget(scope: BoonScope): string {
@@ -1419,7 +1843,7 @@ function boonTarget(scope: BoonScope): string {
 }
 
 function emphasize(text: string): string {
-  return text.replace(/(\d+%|\d+ (?:more )?gold|\d+ lives?|twice)/g, '<strong>$1</strong>');
+  return text.replace(/(\d+%|\d+ (?:more )?gold|\d+ lives?|twice|double|two charges|[\d.]+ paces|\d+ seconds)/g, '<strong>$1</strong>');
 }
 
 function describeRecords(records: RunRecords): string {
@@ -1572,15 +1996,11 @@ function renderInspector(game: Game, tower: Tower): string {
     ? ''
     : `<button type="button" class="target-cycle" data-action="target" data-mode="${nextMode}" aria-label="Targets ${TARGET_LABELS[tower.targetMode]}: ${TARGET_HINTS[tower.targetMode].toLowerCase()}. Switch to ${TARGET_LABELS[nextMode]}">Target <strong>${TARGET_LABELS[tower.targetMode]}</strong></button>`;
 
-  const boost =
-    tower.buff.damage || tower.buff.rate
-      ? `<p class="boost">Inspired by a War Banner: ${[
-          tower.buff.damage ? `+${Math.round(tower.buff.damage * 100)}% damage` : '',
-          tower.buff.rate ? `+${Math.round(tower.buff.rate * 100)}% fire rate` : '',
-        ]
-          .filter(Boolean)
-          .join(', ')}.</p>`
-      : '';
+  const alone = tower.buff.range > 0 ? `<p class="boost">Standing alone: range ${tower.stats.range.toFixed(1)} → ${reachOf(tower).toFixed(1)}.</p>` : '';
+  const record = game.stats.towers.get(tower.id);
+  const veteran = record?.veteranOf
+    ? `<p class="veteran-line">${icon('laurel', 'veteran-line__icon')}<span>Veteran of ${levelName(record.veteranOf)} · <span class="veteran-line__kills">${countKills(record.kills + (record.carriedKills ?? 0))}</span></span></p>`
+    : '';
 
   return `
     <header${rank ? ' class="is-ranked"' : ''}>
@@ -1589,16 +2009,28 @@ function renderInspector(game: Game, tower: Tower): string {
       <button type="button" class="close" data-action="close" aria-label="Close">×</button>
     </header>
     <dl class="stats">${statRows(tower.stats)}</dl>
+    ${veteran}
     <div class="brief"><p class="brief__stats">${statLine(tower.stats)}</p>${targetCycle}</div>
-    ${boost}
+    ${boostLine(game, tower)}
+    ${alone}
     ${targeting}
     ${upgradeSection}
-    ${renderSellButton(game.sellValue(tower))}`;
+    ${renderSellButton(game.sellValue(tower), tower.invested)}`;
 }
 
-function renderSellButton(refund: number): string {
+function boostLine(game: Game, tower: Tower): string {
+  const { damage, rate, banners, relayed } = tower.buff;
+  if (!damage && !rate) return '';
+  const gains = [damage ? `+${percent(damage)} damage` : '', rate ? `+${percent(rate)} fire rate` : ''].filter(Boolean).join(', ');
+  const stacked = game.honours.has('steward') ? ' (Steward’s Honour stacks them)' : '';
+  const source = relayed ? 'Inspired down the Chain of Beacons' : banners > 1 ? `Inspired by ${banners} War Banners${stacked}` : 'Inspired by a War Banner';
+  return `<p class="boost">${source}: ${gains}.</p>`;
+}
+
+function renderSellButton(refund: number, invested: number): string {
+  const full = refund > 0 && refund === invested ? '<span class="sell__note">full refund</span>' : '';
   const label = refund
-    ? `<span>Sell<span class="sell__for"> for</span> ${refund}g</span>`
+    ? `<span>Sell<span class="sell__for"> for</span> ${refund}g</span>${full}`
     : `<span class="sell__long">Sell for 0g</span><span class="sell__short">Remove</span>`;
   return `<button type="button" class="button button--danger inspector__sell" data-action="sell" data-confirm="sell for ${refund}g">${label}</button>`;
 }
@@ -1686,7 +2118,8 @@ function renderSummary(game: Game): string {
     const name = r.branch === null ? spec.name : `${spec.branches[r.branch].name} ${roman(r.tier)}`;
     const share = totalDamage ? Math.round((r.damage / totalDamage) * 100) : 0;
     const mvp = i === 0 && r.damage > 0;
-    return `<tr${mvp ? ' class="is-mvp"' : ''}><td>${mvp ? icon('swords', 'mvp__icon') : ''}${name}${r.sold ? ' <span class="muted">(sold)</span>' : ''}</td><td>${r.damage.toLocaleString()}</td><td>${r.kills}</td><td><span class="share" style="--share:${share}%;--i:${i}"></span></td></tr>`;
+    const veteran = r.veteranOf ? `${icon('laurel', 'veteran__icon')}<span class="visually-hidden">Veteran </span>` : '';
+    return `<tr${mvp ? ' class="is-mvp"' : ''}><td>${mvp ? icon('swords', 'mvp__icon') : ''}${veteran}${name}${r.sold ? ' <span class="muted">(sold)</span>' : ''}</td><td>${r.damage.toLocaleString()}</td><td>${r.kills}</td><td><span class="share" style="--share:${share}%;--i:${i}"></span></td></tr>`;
   });
   if (game.stats.abilityDamage) {
     const share = Math.round((game.stats.abilityDamage / totalDamage) * 100);
@@ -1737,7 +2170,107 @@ function renderTrack(run: RunState): string {
   return `<ol class="track" aria-label="Battles in this run">${steps.join('')}</ol>`;
 }
 
-function summarizeBoons(ids: string[]): { id: string; count: number }[] {
+function renderMenuArms(boons: readonly string[], arms: Arms, medals: string): string {
+  const livery = liveryOf(arms);
+  const honours = arms.honours
+    .map((h) => `<li class="menu__honour"><span class="menu__medal" aria-hidden="true">${medalsSvg([h], livery)}</span><strong>${HONOURS[h].name}</strong><span>${HONOURS[h].rule}</span></li>`)
+    .join('');
+  const rows = summarizeBoons(boons)
+    .map(({ id, count }) => `<li>${chargeGlyph(id)}<strong>${BOONS[id].name}</strong>${count > 1 ? ` ×${count}` : ''}<span>${BOONS[id].description}</span></li>`)
+    .join('');
+  return `<h3>Your arms</h3><div class="menu__arms">${shieldSvg(arms, { size: 'menu' })}${medals ? `<span class="medals">${medals}</span>` : ''}</div><ul>${honours}${rows}</ul>`;
+}
+
+function focusKey(focused: HTMLElement | null): string | null {
+  const data = focused?.dataset;
+  if (!data) return null;
+  if (data.shop !== undefined) return `[data-shop="${data.shop}"]`;
+  if (data.reward !== undefined) return `[data-reward="${data.reward}"]`;
+  if (data.vow !== undefined) return `[data-vow="${data.vow}"]`;
+  if (data.veteran !== undefined) return '[data-veteran]';
+  return null;
+}
+
+function vowOf(chip: HTMLElement): VowId | null {
+  return (chip.dataset.vow || null) as VowId | null;
+}
+
+function tinctureCss(t: keyof typeof TINCTURE_HEX): string {
+  return `#${TINCTURE_HEX[t].toString(16).padStart(6, '0')}`;
+}
+
+function stakesOf(id: VowId): string {
+  const { reward, penalty } = VOWS[id];
+  return penalty ? `+${reward} / −${penalty}` : `+${reward}`;
+}
+
+function vowTerms(id: VowId | null): string {
+  if (!id) return 'Swear a vow for the next battle and win Crowns by keeping it.';
+  const { terms, reward, penalty } = VOWS[id];
+  return `${terms} Keep it and win: +${countCrowns(reward)}.${penalty ? ` Break it: −${countCrowns(penalty)}.` : ''}`;
+}
+
+function veteranLabel(v: Veteran): string {
+  return `Veteran ${veteranRank(v)} · ${countKills(v.kills)} at ${levelName(v.from)}`;
+}
+
+function spendHint(run: RunState, touch: boolean): string {
+  const levy = touch ? 'a Levy' : 'a Levy (G)';
+  if (!run.abilities.length) return levy;
+  return `${levy} or Muster${touch ? '' : ' (T)'}`;
+}
+
+function offer(button: HTMLButtonElement, open: boolean, terms: string, refusal: string): void {
+  button.setAttribute('aria-disabled', String(!open));
+  const shown = button.querySelector('.treasury__terms')!;
+  shown.textContent = open ? terms : refusal;
+  shown.classList.toggle('is-refused', !open);
+}
+
+function levyRefusal(game: Game): string {
+  if (game.over) return 'The battle is over.';
+  if (game.crownsLeft < LEVY_CROWNS) return game.crownsLeft ? `A levy needs ${countCrowns(LEVY_CROWNS)}.` : 'The treasury is empty.';
+  return 'Every levy is raised this battle.';
+}
+
+function musterRefusal(game: Game): string {
+  if (game.over) return 'The battle is over.';
+  if (game.crownsLeft < MUSTER_CROWNS) return `Muster needs ${countCrowns(MUSTER_CROWNS)}.`;
+  return 'Every ability is already ready.';
+}
+
+function describeRollEntry(entry: RollEntry): string {
+  const outcome = entry.won ? `held all ${RUN_LENGTH} battles, ${countLives(entry.lives)} left` : `${entry.abandoned ? 'laid down' : 'fell'} at battle ${entry.reached}`;
+  const day = new Date(`${entry.day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return [seedName(entry.seed), outcome, day, blazonOf(armsOf(entry.boons))].join(' · ');
+}
+
+function veteranRank(v: Pick<VeteranOrder, 'kind' | 'branch' | 'tier'>): string {
+  return rankName(v.kind, v.tier ? v.branch : null, v.tier);
+}
+
+function veteranRecord(order: VeteranOrder): string {
+  const arrival = order.tier ? ` Arrives at rank ${roman(order.tier)}.` : '';
+  return `${countKills(order.kills)} at ${levelName(order.from)}.${arrival}`;
+}
+
+function levelName(id: string): string {
+  return LEVELS.find((l) => l.id === id)?.name ?? id;
+}
+
+function countBoons(n: number): string {
+  return `${n} ${n === 1 ? 'boon' : 'boons'}`;
+}
+
+function countKills(n: number): string {
+  return `${n} ${n === 1 ? 'kill' : 'kills'}`;
+}
+
+function percent(n: number): string {
+  return `${Math.round(n * 100)}%`;
+}
+
+function summarizeBoons(ids: readonly string[]): { id: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
   return [...counts].map(([id, count]) => ({ id, count }));

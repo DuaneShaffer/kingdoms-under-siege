@@ -3,11 +3,14 @@ import { BOON_IDS, BOONS } from './data/boons';
 import { LEVELS } from './data/levels';
 import { TOWER_ORDER, TOWERS } from './data/towers';
 import type { AbilityKind, BoonSpec, LevelSpec, TowerKind } from './data/types';
+import type { TowerRecord } from './sim/entities';
+import type { Game } from './sim/game';
 import { boonApplies, type Loadout } from './sim/loadout';
 import { seededRandom } from './sim/math';
+import { isVowId, judgeVow, type VowId, type VowOutcome, vowLoadout } from './vows';
 
 export const RUN_LIVES = 20;
-const THREAT_BY_BATTLE = [0, 1.25, 2.5, 3.6, 4.8];
+const THREAT_BY_BATTLE = [0, 1.3, 2.6, 3.75, 5.0];
 export const RUN_LENGTH = THREAT_BY_BATTLE.length;
 const STARTING_TOWERS: TowerKind[] = ['watchtower', 'bombard'];
 const OFFER_SIZE = 3;
@@ -22,7 +25,17 @@ const LIVES_KEPT_BONUS: { maxLeaks: number; crowns: number }[] = [
 const EARLY_CALLS_PER_CROWN = 3;
 const MAX_EARLY_CROWNS = 3;
 const PRICE_BY_TYPE = { tower: 8, ability: 5, boon: 4 } as const;
-const BOON_PRICES: Record<string, number> = { masons: 5, drillmasters: 5, 'war-chest': 5, walls: 3 };
+const BOON_PRICES: Record<string, number> = {
+  masons: 5,
+  drillmasters: 5,
+  'war-chest': 5,
+  walls: 3,
+  shatter: 5,
+  gleaners: 5,
+  'bell-ringers': 3,
+  'long-shadows': 3,
+  engineers: 3,
+};
 
 export type Reward = { type: 'tower'; kind: TowerKind } | { type: 'ability'; kind: AbilityKind } | { type: 'boon'; id: string };
 
@@ -37,13 +50,32 @@ export interface Earnings {
   win: number;
   livesKept: number;
   early: number;
+  vow: VowOutcome | null;
+  spent: number;
   total: number;
 }
+
+export interface Veteran {
+  kind: TowerKind;
+  branch: number;
+  tier: number;
+  kills: number;
+  from: string;
+  enlisted: boolean;
+}
+
+export interface BattleNotes {
+  crownsSpent: number;
+  peakTowers: number;
+  towers: TowerRecord[];
+}
+
+export const NO_NOTES: BattleNotes = { crownsSpent: 0, peakTowers: 0, towers: [] };
 
 type RunStatus = 'battle' | 'reward' | 'won' | 'lost';
 
 export interface RunState {
-  version: 2;
+  version: 3;
   seed: number;
   battles: string[];
   battle: number;
@@ -61,9 +93,12 @@ export interface RunState {
   earned: Earnings | null;
   carried: number;
   bought: Reward[];
+  vow: VowId | null;
+  veteran: Veteran | null;
 }
 
-type RunStateV1 = Omit<RunState, 'version' | 'freeTaken' | 'freeChoice' | 'crowns' | 'shop' | 'rerolls' | 'earned' | 'carried' | 'bought'> & { version: 1 };
+type RunStateV2 = Omit<RunState, 'version' | 'vow' | 'veteran' | 'earned'> & { version: 2; earned: Omit<Earnings, 'vow' | 'spent'> | null };
+type RunStateV1 = Omit<RunStateV2, 'version' | 'freeTaken' | 'freeChoice' | 'crowns' | 'shop' | 'rerolls' | 'earned' | 'carried' | 'bought'> & { version: 1 };
 
 export function newRun(seed: number): RunState {
   const random = seededRandom(seed);
@@ -71,7 +106,7 @@ export function newRun(seed: number): RunState {
   const middle = shuffle(rest, random);
   const late = shuffle(LEVELS.map((l) => l.id).filter((id) => id !== middle[middle.length - 1]), random).slice(0, RUN_LENGTH - 1 - middle.length);
   return {
-    version: 2,
+    version: 3,
     seed,
     battles: [first, ...middle, ...late],
     battle: 0,
@@ -89,18 +124,40 @@ export function newRun(seed: number): RunState {
     earned: null,
     carried: 0,
     bought: [],
+    vow: null,
+    veteran: null,
   };
 }
 
 export function restoreRun(saved: unknown): RunState | null {
   if (!saved || typeof saved !== 'object') return null;
-  const run = saved as RunState | RunStateV1;
+  let run = saved as RunStateV1 | RunStateV2 | RunState;
   if (run.status !== 'battle' && run.status !== 'reward') return null;
-  if (run.version === 2) return { ...run, freeChoice: run.freeChoice ?? null, carried: run.carried ?? 0, bought: run.bought ?? [] };
-  if (run.version !== 1) return null;
-  const migrated: RunState = { ...run, version: 2, freeTaken: false, freeChoice: null, crowns: 0, shop: [], rerolls: 0, earned: null, carried: 0, bought: [] };
-  if (migrated.status === 'reward') migrated.shop = rollShop(migrated);
-  return migrated;
+  const freshShop = run.version === 1 && run.status === 'reward';
+  if (run.version === 1) run = { ...run, version: 2, freeTaken: false, freeChoice: null, crowns: 0, shop: [], rerolls: 0, earned: null, carried: 0, bought: [] };
+  if (run.version === 2) run = { ...run, version: 3, vow: null, veteran: null, earned: run.earned && { ...run.earned, vow: null, spent: 0 } };
+  if (run.version !== 3) return null;
+  const restored: RunState = {
+    ...run,
+    freeChoice: run.freeChoice ?? null,
+    carried: run.carried ?? 0,
+    bought: run.bought ?? [],
+    vow: isVowId(run.vow) ? run.vow : null,
+    veteran: cleanVeteran(run.veteran, run.towers),
+    earned: run.earned && { ...run.earned, vow: run.earned.vow ?? null, spent: run.earned.spent ?? 0 },
+  };
+  if (freshShop) restored.shop = rollShop(restored);
+  return restored;
+}
+
+function cleanVeteran(v: unknown, towers: TowerKind[]): Veteran | null {
+  if (!v || typeof v !== 'object') return null;
+  const vet = v as Partial<Veteran>;
+  if (typeof vet.kind !== 'string' || !(vet.kind in TOWERS) || !towers.includes(vet.kind) || typeof vet.from !== 'string') return null;
+  const branches = TOWERS[vet.kind].branches;
+  const whole = (n: unknown, max: number): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= max;
+  if (!whole(vet.branch, branches.length - 1) || !whole(vet.tier, branches[vet.branch].tiers.length) || !whole(vet.kills, Infinity)) return null;
+  return { ...(vet as Veteran), enlisted: vet.enlisted ?? true };
 }
 
 export function levelFor(run: RunState): LevelSpec {
@@ -119,25 +176,59 @@ export function loadoutFor(run: RunState): Loadout {
     freeTowers: run.towers.filter((k) => !STARTING_TOWERS.includes(k)),
     lives: run.lives,
     threat: THREAT_BY_BATTLE[run.battle] ?? 0,
+    crowns: run.crowns,
+    ...(run.status === 'battle' ? battleOrders(run) : {}),
   };
 }
 
-export function earningsFor(livesBefore: number, livesLeft: number, earlyCalls: number): Earnings {
+function battleOrders(run: RunState): Pick<Loadout, 'maxTowers' | 'veteran'> {
+  const v = run.veteran;
+  return { ...vowLoadout(run.vow), ...(v ? { veteran: { kind: v.kind, branch: v.branch, tier: v.tier, kills: v.kills, from: v.from } } : {}) };
+}
+
+export function notesFrom(game: Pick<Game, 'crownsSpent' | 'stats'>): BattleNotes {
+  return { crownsSpent: game.crownsSpent, peakTowers: game.stats.peakTowers, towers: [...game.stats.towers.values()] };
+}
+
+export function earningsFor(livesBefore: number, livesLeft: number, earlyCalls: number, vow: VowOutcome | null = null, spent = 0): Earnings {
   const leaks = Math.max(0, livesBefore - livesLeft);
   const win = CROWNS_PER_WIN;
   const livesKept = LIVES_KEPT_BONUS.find((tier) => leaks <= tier.maxLeaks)?.crowns ?? 0;
   const early = Math.min(MAX_EARLY_CROWNS, Math.floor(earlyCalls / EARLY_CALLS_PER_CROWN));
-  return { leaks, win, livesKept, early, total: win + livesKept + early };
+  return { leaks, win, livesKept, early, vow, spent, total: win + livesKept + early + (vow?.crowns ?? 0) };
 }
 
-export function finishBattle(run: RunState, won: boolean, livesLeft: number, earlyCalls = 0): RunState {
-  const cleared = { offer: [], shop: [], freeTaken: false, freeChoice: null, rerolls: 0, bought: [], carried: run.crowns };
+export function finishBattle(run: RunState, won: boolean, livesLeft: number, earlyCalls = 0, notes: BattleNotes = NO_NOTES): RunState {
+  const spent = Math.min(run.crowns, Math.max(0, notes.crownsSpent));
+  const cleared = { offer: [], shop: [], freeTaken: false, freeChoice: null, rerolls: 0, bought: [], carried: run.crowns - spent, vow: null, veteran: null };
   if (!won) return { ...run, ...cleared, lives: 0, status: 'lost', earned: null };
-  const earned = earningsFor(run.lives, livesLeft, earlyCalls);
-  const next: RunState = { ...run, ...cleared, lives: livesLeft, crowns: run.crowns + earned.total, earned };
+  const leaks = Math.max(0, run.lives - livesLeft);
+  const vow = judgeVow(run.vow, { leaks, earlyCalls, peakTowers: notes.peakTowers });
+  const earned = earningsFor(run.lives, livesLeft, earlyCalls, vow, spent);
+  const next: RunState = { ...run, ...cleared, lives: livesLeft, crowns: run.crowns - spent + earned.total, earned };
   if (isFinalBattle(run)) return { ...next, status: 'won' };
-  const withOffer: RunState = { ...next, status: 'reward', offer: rollOffer(next) };
+  const withOffer: RunState = { ...next, status: 'reward', veteran: pickVeteran(notes.towers, levelFor(run).id), offer: rollOffer(next) };
   return { ...withOffer, shop: rollShop(withOffer) };
+}
+
+export function pickVeteran(records: readonly TowerRecord[], from: string): Veteran | null {
+  let best: TowerRecord | null = null;
+  for (const r of records) {
+    if (r.sold || r.damage <= 0) continue;
+    if (!best || r.damage > best.damage || (r.damage === best.damage && r.kills > best.kills)) best = r;
+  }
+  if (!best) return null;
+  return { kind: best.kind, branch: best.branch ?? 0, tier: 0, kills: best.kills + (best.carriedKills ?? 0), from, enlisted: true };
+}
+
+export function swearVow(run: RunState, id: VowId | null): RunState {
+  if (run.status !== 'reward' || (id !== null && !isVowId(id))) return run;
+  return { ...run, vow: id === run.vow ? null : id };
+}
+
+export function enlistVeteran(run: RunState, on: boolean): RunState {
+  if (run.status !== 'reward' || !run.veteran) return run;
+  return { ...run, veteran: { ...run.veteran, enlisted: on } };
 }
 
 export function takeFree(run: RunState, index: number): RunState {
@@ -174,7 +265,21 @@ export function reroll(run: RunState): RunState {
 
 export function marchOn(run: RunState): RunState {
   if (run.status !== 'reward' || !run.freeTaken) return run;
-  return { ...run, battle: run.battle + 1, status: 'battle', offer: [], shop: [], freeTaken: false, freeChoice: null, rerolls: 0, earned: null, carried: 0, bought: [] };
+  return {
+    ...run,
+    battle: run.battle + 1,
+    status: 'battle',
+    offer: [],
+    shop: [],
+    freeTaken: false,
+    freeChoice: null,
+    rerolls: 0,
+    earned: null,
+    carried: 0,
+    bought: [],
+    vow: run.vow,
+    veteran: run.veteran?.enlisted ? run.veteran : null,
+  };
 }
 
 export function priceOf(reward: Reward): number {
@@ -248,6 +353,11 @@ export function isRunOver(run: RunState): boolean {
 
 export function boonEligible(boon: BoonSpec, run: Pick<RunState, 'towers' | 'abilities' | 'boons'>): boolean {
   if (!boon.repeatable && run.boons.includes(boon.id)) return false;
+  if (boon.requires?.towers?.some((k) => !run.towers.includes(k)) || boon.requires?.abilities?.some((k) => !run.abilities.includes(k))) return false;
+  return scopeApplies(boon, run);
+}
+
+function scopeApplies(boon: BoonSpec, run: Pick<RunState, 'towers' | 'abilities'>): boolean {
   const scope = boon.scope;
   if ('tower' in scope || 'category' in scope) return run.towers.some((k) => boonApplies(boon, k));
   if ('ability' in scope) return run.abilities.includes(scope.ability);

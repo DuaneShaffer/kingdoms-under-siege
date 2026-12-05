@@ -31,6 +31,8 @@ Pushing to `main` runs the tests, builds, and deploys `dist/` to GitHub Pages (`
 | King's Mark (every tower in reach shoots that enemy first) | R, then click an enemy; R with the pointer on an enemy marks it at once |
 | Volley (aim, then click) | Q |
 | Winter's Breath | E |
+| Spend Crowns: levy gold / ready every ability | G / T |
+| Place your Veteran | V, then left-click open ground |
 | Pause / change speed | P / F (cycles 1×, 2×, 3×, ½×), or the buttons in the wave panel |
 | Mute | M |
 | Look around | Right-drag, middle-drag, or WASD / arrow keys; scroll to zoom |
@@ -42,6 +44,7 @@ On a phone or tablet:
 | Build | Tap a tower card, tap the field to preview the spot, tap it again to build |
 | King's Mark | Tap the crown shield, then tap an enemy |
 | Volley | Tap the ability, tap the field to aim, tap inside the circle to fire |
+| Spend Crowns | Tap the crown beside the abilities |
 | Cancel | The Cancel button, or press and hold on the field |
 | Inspect, upgrade, sell | Tap a tower |
 | Look around | Drag with one finger; pinch to zoom |
@@ -53,6 +56,7 @@ You can build and upgrade during a wave. Any click, tap or key skips the opening
 - **Runs.** A run is five battles in a row. You start with the Watchtower and the Bombard, no abilities, and 20 lives. Lives lost in one battle stay lost for the rest of the run; gold resets every battle. Losing a battle ends the run.
 - **Rewards.** After each win, take one of three rewards for free: a new tower (your first one each battle is free), a new ability, or a boon. Boons boost one tower, a whole category of towers (arrow, siege, frost, support) or the kingdom (gold, lives, ability recharge).
 - **Crowns and the market.** Each win also pays Crowns: 3 for the victory, +2 if no lives were lost (+1 for losing 1–3), and +1 for every 3 waves called early (up to +3). Spend them at the market on the same screen, which stocks four more rewards: a tower costs 8, an ability 5, most boons 4 or 5, and Mended Walls 3. Buy as many as you can afford. Restocking the market costs 1 Crown, then 2, then 3 on the same screen. Unspent Crowns carry over to the next battle.
+- **Arms, Vows and Veterans.** Some boons change a rule rather than a number: Bell-Ringers sound the alarm when an enemy reaches the castle and every tower shoots faster for a while, Royal Engineers refund sales between waves in full, Second Quiver gives Volley two charges. Every boon adds a charge to your coat of arms, shown beside the field and on the end screens with its written blazon; hold enough boons of one category and you earn that category's Honour, a medal under the shield with a rule of its own. After each win you can swear a Vow, a harder goal that pays Crowns if you keep it and costs Crowns if you break it, and enlist your hardest-hitting tower as a Veteran, placed free in the next battle with its kills carried over. In battle, Crowns buy a Levy of gold or a Muster that readies every ability. The title screen keeps a Roll of Arms of your recent runs.
 - **Battlefields.** The run opens at Ashford Meadow (one road), then visits Twin Fords (two gates whose roads merge) and Riverbend (a road that crosses a river three times; nothing can be built on water), then two harder repeats. Every battle brings more enemies with more health. The next battlefield is shown when you choose a reward.
 - **Seeds.** Every run has a three-word seed, such as Amber-Heron-Ford, that fixes its battles and rewards. The end screens show it with a Copy summary link. The title offers a **daily muster**, the same seed for everyone that day (UTC). A link ending in `?seed=Amber-Heron-Ford` (or a number, or `?seed=daily`) opens the title ready to start that run.
 - **Saving.** The run is saved in the browser between battles. "Save and quit" or closing the tab keeps it; continuing restarts the current battle from its first wave with the lives you had going in.

@@ -43,7 +43,7 @@
             <dd id="gold">350</dd>
           </div>
           <div class="stat stat--lives" id="lives-stat">
-            <dt><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="stat__label">lives</span></dt>
+            <dt><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="stat__label">lives</span><span id="bells" class="stat__bells" hidden><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><span class="visually-hidden">Bells ringing, </span><span id="bells-left"></span></span></dt>
             <dd id="lives">20</dd>
           </div>
           <div class="stat stat--wave">
@@ -61,6 +61,7 @@
       <div class="sidebar">
         <section class="council panel" aria-labelledby="wave-heading">
           <h2 id="wave-heading">The first wave gathers</h2>
+          <p id="vow-status" class="vow" hidden></p>
           <ol id="herald" class="herald" aria-label="Every wave in this battle"></ol>
           <div id="wave-call" class="call">
             <ul id="wave-preview" class="muster"></ul>
@@ -90,8 +91,11 @@
       </div>
 
       <aside id="boons" class="boons panel" aria-labelledby="boons-heading" hidden>
-        <h2 id="boons-heading">Boons</h2>
-        <ul id="boon-list"></ul>
+        <h2 id="boons-heading">Your arms</h2>
+        <div id="boon-arms" class="boons__arms"></div>
+        <div id="boon-medals" class="medals"></div>
+        <p id="boon-caption" class="boons__caption"></p>
+        <p id="boon-readout" class="boons__readout" hidden></p>
       </aside>
 
       <div id="dock" class="dock">
@@ -116,6 +120,7 @@
       <div id="ending" class="ending" hidden>
         <div id="ending-card" class="ending__card panel" role="dialog" aria-modal="true" aria-labelledby="ending-title" aria-describedby="ending-detail">
           <div class="ending__head">
+            <span id="ending-mini-arms" class="ending__arms" hidden></span>
             <h2 id="ending-title"></h2>
             <p class="seed">
               <span id="seed-label" class="seed__label">Seed</span>
@@ -125,6 +130,15 @@
           </div>
           <p id="summary-fallback" class="seed__fallback" tabindex="-1" hidden></p>
           <p id="ending-detail" class="ending__detail"></p>
+          <section id="ending-arms" class="arms-card" aria-labelledby="arms-card-heading" hidden>
+            <div id="arms-card-shield" class="arms-card__shield"></div>
+            <div class="arms-card__text">
+              <h3 id="arms-card-heading" class="arms-card__heading">Your arms</h3>
+              <p id="arms-card-blazon" class="arms-card__blazon"></p>
+              <ul id="arms-card-honours" class="arms-card__honours"></ul>
+              <p id="arms-card-reserve" class="arms-card__reserve" hidden></p>
+            </div>
+          </section>
           <div id="ending-earnings" class="earnings" hidden></div>
           <section id="ending-free" class="stall" aria-labelledby="free-heading" hidden>
             <div class="stall__head">
@@ -141,9 +155,13 @@
             <div id="ending-shop" class="rewards shop"></div>
             <p id="market-receipt" class="stall__receipt" hidden></p>
             <div class="stall__foot">
-              <p class="stall__hint">Unspent Crowns carry over. Restocking replaces every ware and costs 1 more each time.</p>
+              <p class="stall__hint">Unspent Crowns carry over. Each restock replaces every ware and costs more than the last.</p>
               <button id="restock" class="restock" type="button"></button>
             </div>
+          </section>
+          <section id="ending-pledge" class="pledge" aria-labelledby="pledge-heading" hidden>
+            <h3 id="pledge-heading" class="pledge__label">Before you march</h3>
+            <div id="pledge-body" class="pledge__body"></div>
           </section>
           <div id="ending-track"></div>
           <details id="ending-report" class="report">
@@ -158,6 +176,7 @@
             <p id="march-note" class="march__note"></p>
             <button id="march" class="button button--primary" type="button" aria-describedby="march-note"><span id="march-label">March on</span><kbd>Enter</kbd></button>
           </div>
+          <p id="honour-toast" class="honour-toast" aria-hidden="true" hidden></p>
           <p id="ending-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
         </div>
       </div>
@@ -210,6 +229,8 @@
               <div><dt>Z / X</dt><dd>Upgrade the selected tower</dd></div>
               <div><dt>Space</dt><dd>Start or call the next wave</dd></div>
               <div><dt>P / F</dt><dd>Pause / change speed (½× to 3×)</dd></div>
+              <div><dt>G / T</dt><dd>Spend Crowns: levy gold / ready every ability</dd></div>
+              <div><dt>V</dt><dd>Place your Veteran</dd></div>
               <div><dt>Shift-click</dt><dd>Keep placing towers</dd></div>
               <div><dt>Right-drag, WASD</dt><dd>Look around</dd></div>
             </dl>
@@ -219,13 +240,13 @@
 
       <div id="title" class="levels" hidden>
         <div class="levels__inner">
-          <h1 class="levels__title">
-            <svg class="levels__crest" viewBox="3.4 1.4 25.2 29.2" aria-hidden="true">
+          <div class="levels__title">
+            <span id="title-crest" class="levels__crest-slot"><svg class="levels__crest" viewBox="3.4 1.4 25.2 29.2" aria-hidden="true">
               <path d="M4 2h24v22l-12 6-12-6z" fill="#2f4580" stroke="#e2b33c" stroke-width="1.2" />
               <path d="M16 7l2.5 6h6l-5 4 2 6-5.5-4-5.5 4 2-6-5-4h6z" fill="#e2b33c" />
-            </svg>
-            <span class="levels__name">Kingdoms <span>Under Siege</span></span>
-          </h1>
+            </svg></span>
+            <h1 class="levels__name">Kingdoms <span>Under Siege</span></h1>
+          </div>
           <p class="levels__lede">Hold the road through five battles. Lives you lose stay lost for the rest of the run. After each win, take a reward for free and spend the Crowns you earned at the market.</p>
           <div id="run-summary" class="run-summary"></div>
           <div class="title__actions">
@@ -237,7 +258,12 @@
             <button id="daily-muster" class="link-button daily__start" type="button"></button>
             <p id="muster-note" class="daily__note"></p>
           </div>
-          <p id="records" class="records"></p>
+          <section id="roll" class="roll" aria-labelledby="roll-heading" hidden>
+            <h2 id="roll-heading" class="roll__heading">Roll of Arms</h2>
+            <p id="records" class="records"></p>
+            <ol id="roll-list" class="roll__list"></ol>
+            <p id="roll-caption" class="roll__caption"></p>
+          </section>
           <p id="title-status" class="visually-hidden" role="status" aria-live="polite"></p>
           <details id="title-settings" class="report title__settings">
             <summary>Settings</summary>

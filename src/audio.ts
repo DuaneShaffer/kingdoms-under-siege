@@ -20,10 +20,14 @@ export type Sound =
   | 'defeat'
   | 'clink'
   | 'thud'
-  | 'mark';
+  | 'mark'
+  | 'bells'
+  | 'shatter'
+  | 'honour'
+  | 'frozen';
 
-const MIN_GAP: Partial<Record<Sound, number>> = { arrow: 0.05, hit: 0.04, kill: 0.05, frost: 0.06, coin: 0.06, boom: 0.08, shell: 0.08, heal: 0.2, clink: 0.06 };
-const NO_JITTER: ReadonlySet<Sound> = new Set<Sound>(['mark', 'upgrade', 'sell', 'cleared', 'victory', 'defeat', 'horn', 'coin']);
+const MIN_GAP: Partial<Record<Sound, number>> = { arrow: 0.05, hit: 0.04, kill: 0.05, frost: 0.06, coin: 0.06, boom: 0.08, shell: 0.08, heal: 0.2, clink: 0.06, bells: 0.8, shatter: 0.05, frozen: 0.1 };
+const NO_JITTER: ReadonlySet<Sound> = new Set<Sound>(['mark', 'upgrade', 'sell', 'cleared', 'victory', 'defeat', 'horn', 'coin', 'bells', 'honour']);
 const DETUNE_RANGE = 0.06;
 const STORAGE_KEY = 'kus.audio';
 
@@ -39,13 +43,16 @@ export class Audio {
 
   constructor() {
     this.muted = localStorage.getItem(STORAGE_KEY) === 'muted';
-    const unlock = () => {
-      this.ensure();
-      void this.context?.resume().then(() => {
+    const resume = () => {
+      const ctx = this.ensure();
+      void ctx?.resume().then(() => {
+        if (ctx.state !== 'running') return;
         window.removeEventListener('pointerdown', unlock);
         window.removeEventListener('keydown', unlock);
       });
     };
+    // Creating the context is slow, so it runs after the input task; Safari may refuse that start, and the next gesture resumes it.
+    const unlock = () => (this.context ? resume() : window.setTimeout(resume, 0));
     window.addEventListener('pointerdown', unlock);
     window.addEventListener('keydown', unlock);
   }
@@ -202,5 +209,23 @@ const RECIPES: Record<Sound, (a: Audio, t: number) => void> = {
   },
   thud: (a, t) => {
     for (let i = 0; i < 5; i++) a.hiss('bandpass', 900 - i * 60, t + i * 0.035 + Math.random() * 0.02, 0.05, 0.12, 3);
+  },
+  bells: (a, t) => {
+    [880, 740, 880].forEach((f, i) => {
+      a.tone('triangle', f, f, t + i * 0.22, 0.7, 0.09);
+      a.tone('sine', f * 2.76, f * 2.7, t + i * 0.22, 0.35, 0.025);
+    });
+  },
+  shatter: (a, t) => {
+    a.hiss('highpass', 4200, t, 0.16, 0.14);
+    a.tone('triangle', 2600, 1400, t, 0.12, 0.05);
+  },
+  honour: (a, t) => {
+    [659, 880, 1175].forEach((f, i) => a.tone('triangle', f, f, t + i * 0.11, 0.35, 0.1));
+    a.tone('sine', 2349, 2349, t + 0.33, 0.6, 0.025);
+  },
+  frozen: (a, t) => {
+    a.tone('sine', 2400, 1800, t, 0.08, 0.05);
+    a.tone('square', 3100, 3100, t, 0.03, 0.02);
   },
 };

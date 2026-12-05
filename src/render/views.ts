@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { EnemyKind, ProjectileKind } from '../data/types';
 import type { Enemy, Projectile, Tower } from '../sim/entities';
-import type { Game } from '../sim/game';
+import { armsOf, liveryOf } from '../heraldry/arms';
+import { reachOf, type Game } from '../sim/game';
 import {
   clamp01,
   easeInBack,
@@ -21,10 +22,12 @@ import {
   createProjectileModel,
   createTowerModel,
   disposeMaterials,
+  towerLivery,
   type ClothRig,
   type EnemyModel,
   type ProjectileModel,
   type TowerModel,
+  type TowerLivery,
 } from './models';
 import { EnemyOverlays } from './overlays';
 import * as C from './palette';
@@ -133,6 +136,7 @@ export const FLY_HEIGHT = 1.8;
 const B = ENEMY_DISPLAY_SCALE;
 const SLOW_TINT = new THREE.Color(0x7fd8ff);
 const ICE = new THREE.Color(0xd8f3ff);
+const FROZEN_GLOW = 0.35;
 const HEAL_GLOW = new THREE.Color(0x6cff4a);
 const AIM_TINT = new THREE.Color(0xffb38a);
 const WHITE = new THREE.Color(0xffffff);
@@ -188,6 +192,7 @@ export class EntityViews {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.Camera;
   private game: Game;
+  private livery: TowerLivery | null;
   private readonly enemies = new Map<number, EnemyView>();
   private readonly towers = new Map<number, TowerView>();
   private readonly projectiles = new Map<number, ProjectileView>();
@@ -216,6 +221,7 @@ export class EntityViews {
     this.scene = scene;
     this.camera = camera;
     this.game = game;
+    this.livery = liveryFor(game);
     this.overlays = new EnemyOverlays(scene, camera);
     this.gates = new GateMarkers(scene);
     this.gates.setRoutes(game);
@@ -252,6 +258,7 @@ export class EntityViews {
     this.markAim = null;
     this.mark.hide();
     this.game = game;
+    this.livery = liveryFor(game);
     this.gates.setRoutes(game);
   }
 
@@ -408,7 +415,7 @@ export class EntityViews {
       view.turnLean += (THREE.MathUtils.clamp(-omega * 0.04, -0.25, 0.25) - view.turnLean) * (1 - Math.exp(-dt * 8));
     }
 
-    view.walkPhase += dt * enemy.spec.speed * enemy.slowFactor * 9;
+    view.walkPhase += dt * enemy.spec.speed * enemy.speedFactor * 9;
     if (view.flying) flap(view, enemy);
     else if (enemy.kind === 'wolf') gallop(view);
     else walk(view, GAITS[enemy.kind] ?? GAITS.goblin!);
@@ -420,8 +427,9 @@ export class EntityViews {
     body.rotation.x -= 0.18 * s;
 
     this.animateShaman(view, enemy, dt);
-    const slow = enemy.slowTimeLeft > 0 ? THREE.MathUtils.clamp((1 - enemy.slowFactor) / 0.65, 0.3, 1) : 0;
-    this.tint(view, enemy, slow, dt);
+    const frozen = enemy.frozenTimeLeft > 0;
+    const slow = frozen ? 1 : enemy.slowTimeLeft > 0 ? THREE.MathUtils.clamp((1 - enemy.slowFactor) / 0.65, 0.3, 1) : 0;
+    this.tint(view, enemy, slow, frozen, dt);
     this.drawOverlays(view, enemy, slow, dt);
   }
 
@@ -440,7 +448,7 @@ export class EntityViews {
     body.position.y += 0.08 * lift;
   }
 
-  private tint(view: EnemyView, enemy: Enemy, slow: number, dt: number): void {
+  private tint(view: EnemyView, enemy: Enemy, slow: number, frozen: boolean, dt: number): void {
     if (enemy.health > view.lastHealth + 0.5) view.heal = 1;
     view.lastHealth = enemy.health;
     view.heal = Math.max(0, view.heal - dt * 2.5);
@@ -454,6 +462,7 @@ export class EntityViews {
         m.color.lerp(ICE, 0.35 * slow);
         m.emissive.copy(SLOW_TINT).multiplyScalar(0.12 + 0.25 * slow);
       }
+      if (frozen) m.emissive.lerp(WHITE, FROZEN_GLOW);
       if (view.heal > 0) m.emissive.lerp(HEAL_GLOW, 0.45 * view.heal);
       if (aimed) m.emissive.lerp(AIM_TINT, 0.25);
       if (enemy.id === this.markAim) m.emissive.lerp(MARK_TINT, 0.4);
@@ -481,7 +490,8 @@ export class EntityViews {
     }
     if (slow > 0) {
       const radius = enemy.spec.radius * 1.7 * (0.75 + 0.25 * slow);
-      this.overlays.frost(enemy.x, enemy.z, radius, slow * Math.min(1, enemy.slowTimeLeft / 0.4), this.time * 0.8 + enemy.id);
+      const alpha = enemy.frozenTimeLeft > 0 ? 1 : slow * Math.min(1, enemy.slowTimeLeft / 0.4);
+      this.overlays.frost(enemy.x, enemy.z, radius, alpha, this.time * 0.8 + enemy.id);
     }
   }
 
@@ -587,7 +597,7 @@ export class EntityViews {
   }
 
   private addTower(tower: Tower, key: string, spawn: Spawn['kind']): TowerView {
-    const model = createTowerModel(tower.kind, tower.branch, tower.tier);
+    const model = createTowerModel(tower.kind, tower.branch, tower.tier, this.livery);
     model.root.position.set(tower.x, 0, tower.z);
     const top = new THREE.Box3().setFromObject(model.root).max.y;
     if (model.turret) model.turret.rotation.y = tower.aimHeading;
@@ -1081,7 +1091,7 @@ class SelectionMarker {
     if (!tower) return;
     this.root.position.x = tower.x;
     this.root.position.z = tower.z;
-    const range = tower.stats.range;
+    const range = reachOf(tower);
     this.edge.setRange(range);
     this.disc.scale.setScalar(range);
     const color = tower.kind === 'banner' ? C.OR : CREAM;
@@ -1108,7 +1118,7 @@ class HoverMarker {
     if (!tower) return;
     this.root.position.x = tower.x;
     this.root.position.z = tower.z;
-    this.edge.setRange(tower.stats.range);
+    this.edge.setRange(reachOf(tower));
   }
 }
 
@@ -1278,4 +1288,8 @@ function wrapAngle(angle: number): number {
 
 function lerpAngle(from: number, to: number, t: number): number {
   return from + wrapAngle(to - from) * t;
+}
+
+function liveryFor(game: Game): TowerLivery | null {
+  return game.loadout.boons.length ? towerLivery(liveryOf(armsOf(game.loadout.boons))) : null;
 }

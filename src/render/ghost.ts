@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { TowerKind } from '../data/types';
 import type { Route } from '../sim/route';
-import { createTowerModel, disposeMaterials } from './models';
+import { createTowerModel, disposeMaterials, type TowerLivery } from './models';
 import * as C from './palette';
 
 type AreaStyle = 'plain' | 'ability';
@@ -21,6 +21,7 @@ export class PlacementGhost {
   private readonly root = new THREE.Group();
   private model: THREE.Object3D | null = null;
   private kind: TowerKind | null = null;
+  private livery: TowerLivery | null = null;
   private readonly rangeFill: THREE.Mesh;
   private readonly rangeFillMaterial: THREE.MeshBasicMaterial;
   private readonly reticle = new THREE.Group();
@@ -99,6 +100,12 @@ export class PlacementGhost {
     this.rangeEdgeMaterial.color.setHex(color);
   }
 
+  setLivery(livery: TowerLivery | null): void {
+    if (livery?.colour === this.livery?.colour && livery?.metal === this.livery?.metal) return;
+    this.livery = livery;
+    this.kind = null;
+  }
+
   hide(): void {
     this.root.visible = false;
     this.surveyMesh.visible = false;
@@ -162,7 +169,7 @@ export class PlacementGhost {
     }
     this.kind = kind;
     this.modelMaterials.length = 0;
-    const model = createTowerModel(kind, null, 0).root;
+    const model = createTowerModel(kind, null, 0, this.livery).root;
     model.traverse((o) => {
       if (o.name === 'glow') o.visible = false;
       if (o instanceof THREE.Mesh) {

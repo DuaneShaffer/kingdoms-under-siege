@@ -1,10 +1,18 @@
 import * as THREE from 'three';
+import { BOON_IDS, BOONS } from '../data/boons';
+import { HONOUR_ORDER, HONOUR_THRESHOLD, HONOURS } from '../data/honours';
+import { CHARGE_PATHS, INK } from '../heraldry/art';
+import { armsOf, TINCTURE_HEX } from '../heraldry/arms';
 import type { Game } from '../sim/game';
+import { boonCategory } from '../sim/loadout';
 import type { Stage } from '../render/stage';
+import { ARMS_SPRITE, chargeGlyph, shieldSvg } from './shield';
 
 export interface DebugHooks {
   game(): Game;
   unlockAll(): void;
+  grantBoons(ids: string[]): void;
+  addCrowns(crowns: number): void;
   winBattle(): void;
   setSpeed(speed: number): void;
   stage(): Stage;
@@ -38,6 +46,17 @@ const SLIDERS: LightingSlider[] = [
   { key: 'hemi', label: 'Hemi', min: 0, max: 3, get: (s) => s.hemi.intensity, set: (s, v) => (s.hemi.intensity = v) },
 ];
 
+const DEBUG_CROWNS = 5;
+const CHARGE_SHEET_SIZES = [16, 36, 124];
+const SAMPLE_ARMS: string[][] = [
+  [],
+  ['fletchers'],
+  ['fletchers', 'keen-eyes', 'quick-hands', 'masons'],
+  ['black-powder', 'bitter-cold', 'war-chest', 'bounty'],
+  ['fletchers', 'wide-blast', 'bitter-cold', 'rallying-cry', 'tax', 'bell-ringers', 'second-quiver'],
+  ['rallying-cry', 'royal-charter', 'beacons', 'gleaners', 'ransom'],
+];
+
 const READOUT_INTERVAL_MS = 250;
 const FRAME_EMA_ALPHA = 0.05;
 
@@ -55,6 +74,17 @@ export function createDebugPanel(hooks: DebugHooks): void {
     <button type="button" data-debug="fast">Run at 6× speed</button>
     <button type="button" data-debug="win">Win this battle</button>
     <button type="button" data-debug="unlock">Unlock all towers and abilities (restarts battle)</button>
+    <h3>Boons</h3>
+    <label>Grant boon
+      <select data-grant-boon style="flex: 1; font: inherit">
+        ${BOON_IDS.map((id) => `<option value="${id}">${BOONS[id].name}</option>`).join('')}
+      </select>
+      <button type="button" data-debug="grant">Go</button>
+    </label>
+    <small class="muted">Granting restarts the battle.</small>
+    <button type="button" data-debug="honour">Grant the next Honour</button>
+    <button type="button" data-debug="crowns">+${DEBUG_CROWNS} Crowns (restarts battle)</button>
+    <button type="button" data-debug="charges" aria-pressed="false">Charge sheet</button>
     <h3>Render</h3>
     <output data-readout style="font-variant-numeric: tabular-nums"></output>
     <label>Tone
@@ -75,6 +105,19 @@ export function createDebugPanel(hooks: DebugHooks): void {
   document.getElementById('app')!.appendChild(panel);
 
   let frustumHelper: THREE.CameraHelper | null = null;
+  let chargeSheet: HTMLElement | null = null;
+
+  const toggleChargeSheet = () => {
+    if (chargeSheet) {
+      chargeSheet.remove();
+      chargeSheet = null;
+    } else {
+      chargeSheet = buildChargeSheet();
+      chargeSheet.querySelector('[data-close]')!.addEventListener('click', toggleChargeSheet);
+      document.getElementById('app')!.appendChild(chargeSheet);
+    }
+    panel.querySelector('[data-debug="charges"]')!.setAttribute('aria-pressed', String(!!chargeSheet));
+  };
 
   const toggleFrustum = (button: HTMLButtonElement) => {
     const stage = hooks.stage();
@@ -119,6 +162,20 @@ export function createDebugPanel(hooks: DebugHooks): void {
         break;
       case 'unlock':
         hooks.unlockAll();
+        break;
+      case 'grant':
+        hooks.grantBoons([panel.querySelector<HTMLSelectElement>('[data-grant-boon]')!.value]);
+        break;
+      case 'honour': {
+        const ids = nextHonourBoons(game);
+        if (ids.length) hooks.grantBoons(ids);
+        break;
+      }
+      case 'crowns':
+        hooks.addCrowns(DEBUG_CROWNS);
+        break;
+      case 'charges':
+        toggleChargeSheet();
         break;
       case 'frustum':
         toggleFrustum(button);
@@ -184,6 +241,41 @@ export function createDebugPanel(hooks: DebugHooks): void {
     panel.hidden = !panel.hidden;
     if (!panel.hidden) startLoop();
   });
+}
+
+function nextHonourBoons(game: Game): string[] {
+  const held = new Set(game.loadout.boons);
+  for (const kind of HONOUR_ORDER) {
+    if (game.honours.has(kind)) continue;
+    const inCategory = BOON_IDS.filter((id) => boonCategory(BOONS[id]) === HONOURS[kind].category);
+    const missing = inCategory.filter((id) => !held.has(id));
+    return missing.slice(0, Math.max(0, HONOUR_THRESHOLD - (inCategory.length - missing.length)));
+  }
+  return [];
+}
+
+function buildChargeSheet(): HTMLElement {
+  const sheet = document.createElement('section');
+  sheet.className = 'debug panel';
+  sheet.setAttribute('aria-label', 'Charge sheet');
+  sheet.style.cssText = 'position: fixed; inset: 3vh 250px 3vh 24px; width: auto; z-index: 60; overflow: auto; padding: 16px; gap: 16px; align-content: start; background: var(--woad-deep)';
+  const gold = `#${TINCTURE_HEX.or.toString(16).padStart(6, '0')}`;
+  const charge = (kind: string, size: number) =>
+    `<svg viewBox="0 0 100 100" width="${size}" height="${size}" aria-hidden="true"><use href="#c-${kind}" fill="${gold}" stroke="${INK}" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" fill-rule="evenodd"/></svg>`;
+  const charges = Object.keys(CHARGE_PATHS)
+    .map((kind) => `<figure style="margin: 0; display: grid; justify-items: center; gap: 4px"><span style="display: flex; align-items: end; gap: 8px">${CHARGE_SHEET_SIZES.map((s) => charge(kind, s)).join('')}</span><figcaption>${kind}</figcaption></figure>`)
+    .join('');
+  const arms = SAMPLE_ARMS.map((boons) => {
+    const a = armsOf(boons);
+    return `<span style="display: flex; align-items: end; gap: 8px">${shieldSvg(a, { size: 'large' })}${shieldSvg(a, { size: 'mini' })}${shieldSvg(a, { size: 'tiny' })}</span>`;
+  }).join('');
+  const glyphs = BOON_IDS.map((id) => `<span title="${BOONS[id].name}">${chargeGlyph(id)}</span>`).join('');
+  const sprite = document.getElementById('arms-clip') ? '' : ARMS_SPRITE;
+  sheet.innerHTML = `${sprite}<button type="button" data-close style="justify-self: end">Close</button><h3>Charges at ${CHARGE_SHEET_SIZES.join(', ')} px</h3>
+    <div style="display: flex; flex-wrap: wrap; gap: 20px">${charges}</div>
+    <h3>Sample arms</h3><div style="display: flex; flex-wrap: wrap; gap: 24px">${arms}</div>
+    <h3>Boon glyphs</h3><div style="display: flex; flex-wrap: wrap; gap: 6px">${glyphs}</div>`;
+  return sheet;
 }
 
 function describeLighting(stage: Stage): string {

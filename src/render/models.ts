@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { EnemyKind, ProjectileKind, TowerKind } from '../data/types';
+import { type Livery, TINCTURE_HEX } from '../heraldry/arms';
 import * as C from './palette';
 
 export const ENEMY_DISPLAY_SCALE = 1.35;
@@ -38,6 +39,15 @@ export interface TowerModel {
   glowBase: number;
   cloth: ClothRig[];
   drums: THREE.Object3D[];
+}
+
+export interface TowerLivery {
+  colour: number;
+  metal: number;
+}
+
+export function towerLivery(livery: Livery | null): TowerLivery | null {
+  return livery && { colour: TINCTURE_HEX[livery.colour], metal: TINCTURE_HEX[livery.metal] };
 }
 
 export interface ProjectileModel {
@@ -348,14 +358,16 @@ function knight(): EnemyModel {
   return { ...unrigged(), root, body, materials: [steel, dark], height: 1.2, legs, weapon };
 }
 
-export function createTowerModel(kind: TowerKind, branch: number | null, tier: number): TowerModel {
-  const builders: Record<TowerKind, (branch: number | null, tier: number) => TowerModel> = {
+type TowerBuilder = (branch: number | null, tier: number, livery: TowerLivery | null) => TowerModel;
+
+export function createTowerModel(kind: TowerKind, branch: number | null, tier: number, livery: TowerLivery | null = null): TowerModel {
+  const builders: Record<TowerKind, TowerBuilder> = {
     watchtower,
     bombard,
     frost: frostTower,
     banner: warBanner,
   };
-  const model = builders[kind](branch, tier);
+  const model = builders[kind](branch, tier, livery);
   model.root.traverse((o) => {
     if (o instanceof THREE.Mesh) o.receiveShadow = true;
   });
@@ -377,8 +389,8 @@ function bannerColor(branch: number | null): number {
   return branch === null ? C.CANVAS : C.BRANCH_COLORS[branch];
 }
 
-function orMaterial(): THREE.MeshStandardMaterial {
-  return standard(C.OR, { metalness: 0.4, roughness: 0.4 });
+function orMaterial(color: number = C.OR): THREE.MeshStandardMaterial {
+  return standard(color, { metalness: 0.4, roughness: 0.4 });
 }
 
 function tierBand(material: THREE.Material, radius: number, y: number): THREE.Mesh {
@@ -408,10 +420,12 @@ function clothRig(geometry: THREE.BufferGeometry, material: THREE.Material, kind
   return { mesh, base: Float32Array.from(geometry.attributes.position.array), kind };
 }
 
-function pennantCloth(color: number): ClothRig {
+const PENNANT_HOIST = 0.14;
+
+function pennantCloth(fly: number, hoist: number): ClothRig {
   const length = 0.42;
-  const geometry = new THREE.PlaneGeometry(length, 0.26, 6, 2).translate(length / 2, 0, 0);
-  const position = geometry.attributes.position;
+  const plane = new THREE.PlaneGeometry(length, 0.26, 6, 2).translate(length / 2, 0, 0);
+  const position = plane.attributes.position;
   for (let i = 0; i < position.count; i++) {
     const x = position.getX(i);
     const y = position.getY(i);
@@ -419,7 +433,19 @@ function pennantCloth(color: number): ClothRig {
     position.setY(i, y * (1 - 0.55 * t));
     if (y === 0) position.setX(i, x - 0.12 * t ** 3);
   }
-  return clothRig(geometry, clothMaterial(color), 'pennant');
+  const geometry = plane.toNonIndexed();
+  plane.dispose();
+  const corners = geometry.attributes.position;
+  const colors = new Float32Array(corners.count * 3);
+  const flyColor = new THREE.Color(fly);
+  const hoistColor = new THREE.Color(hoist);
+  for (let i = 0; i < corners.count; i += 3) {
+    const centroid = (corners.getX(i) + corners.getX(i + 1) + corners.getX(i + 2)) / 3;
+    const color = centroid < PENNANT_HOIST ? hoistColor : flyColor;
+    for (let k = i; k < i + 3; k++) color.toArray(colors, k * 3);
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return clothRig(geometry, standard(0xffffff, { side: THREE.DoubleSide, flatShading: false, vertexColors: true }), 'pennant');
 }
 
 function bannerCloth(material: THREE.Material): ClothRig {
@@ -431,17 +457,17 @@ function bannerCloth(material: THREE.Material): ClothRig {
   return clothRig(geometry, material, 'banner');
 }
 
-function pennant(color: number, height: number, tier: number, or: THREE.Material): { group: THREE.Group; cloth: ClothRig } {
+function pennant(fly: number, hoist: number, height: number, tier: number, or: THREE.Material, finial: THREE.Material): { group: THREE.Group; cloth: ClothRig } {
   const group = new THREE.Group();
   group.add(part(cylinder(0.018, 0.018, 0.6, 5), or, 0, height + 0.3, 0));
-  const cloth = pennantCloth(color);
+  const cloth = pennantCloth(fly, hoist);
   cloth.mesh.position.set(0.02, height + 0.58 - 0.13, 0);
   if (tier >= 2) {
     cloth.mesh.scale.setScalar(1.35);
     cloth.mesh.position.y = height + 0.58 - 0.13 * 1.35;
   }
   group.add(cloth.mesh);
-  if (tier >= 2) group.add(part(sphere(0.05, 8, 6), or, 0, height + 0.63, 0));
+  if (tier >= 2) group.add(part(sphere(0.05, 8, 6), finial, 0, height + 0.63, 0));
   return { group, cloth };
 }
 
@@ -459,7 +485,7 @@ const greatBow = () =>
       .translate(0, 0, -0.26 * Math.cos(Math.PI * 0.45)),
   );
 
-function watchtower(branch: number | null, tier: number): TowerModel {
+function watchtower(branch: number | null, tier: number, livery: TowerLivery | null): TowerModel {
   const stone = standard(C.STONE);
   const timber = standard(C.TIMBER);
   const timberDark = standard(C.TIMBER_DARK);
@@ -488,7 +514,9 @@ function watchtower(branch: number | null, tier: number): TowerModel {
   roofMesh.rotation.y = Math.PI / 4;
   root.add(roofMesh);
   if (tier >= 2) root.add(crown(or, deckY + 1.2));
-  const flag = pennant(bannerColor(branch), deckY + 1.15, tier, or);
+  const fly = branch === null ? (livery?.colour ?? C.CANVAS) : bannerColor(branch);
+  const finial = livery ? orMaterial(livery.metal) : or;
+  const flag = pennant(fly, livery?.metal ?? fly, deckY + 1.15, tier, or, finial);
   root.add(flag.group);
 
   const turret = new THREE.Group();
@@ -626,7 +654,7 @@ function titheHall(tier: number, or: THREE.Material): THREE.Object3D[] {
   return [...stacks, chest];
 }
 
-function warBanner(branch: number | null, tier: number): TowerModel {
+function warBanner(branch: number | null, tier: number, livery: TowerLivery | null): TowerModel {
   const stone = standard(C.STONE);
   const timber = standard(C.TIMBER_DARK);
   const or = orMaterial();
@@ -641,8 +669,9 @@ function warBanner(branch: number | null, tier: number): TowerModel {
 
   const flag = new THREE.Group();
   flag.position.y = 1.93;
-  const cloth = bannerCloth(clothMaterial(bannerColor(branch)));
-  const charge = part(cached('octa-charge', () => new THREE.OctahedronGeometry(0.12, 0)), branch === null ? standard(C.WOAD) : or, 0, -0.45, 0.01);
+  const base = branch === null;
+  const cloth = bannerCloth(clothMaterial(base ? (livery?.colour ?? C.CANVAS) : bannerColor(branch)));
+  const charge = part(cached('octa-charge', () => new THREE.OctahedronGeometry(0.12, 0)), base ? standard(livery?.metal ?? C.WOAD) : or, 0, -0.45, 0.01);
   charge.scale.z = 0.2;
   flag.add(cloth.mesh, charge);
   root.add(flag);
