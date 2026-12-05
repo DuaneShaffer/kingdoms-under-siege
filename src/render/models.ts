@@ -726,6 +726,7 @@ function arrowModel(): ProjectileModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
       }),
   );
   const arrow = part(arrowGeometry(), material, 0, 0, 0, false);

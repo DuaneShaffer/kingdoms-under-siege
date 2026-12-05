@@ -7,6 +7,19 @@ export function distance(a: Vec2, b: Vec2): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
+// Squared rounding error is a few ulps, far inside this margin, so only near-ties need hypot and every answer matches distance(a, b) <= limit.
+const SQUARED_TIE_MARGIN = 1e-9;
+
+export function within(a: Vec2, b: Vec2, limit: number): boolean {
+  const dx = a.x - b.x;
+  const dz = a.z - b.z;
+  const squared = dx * dx + dz * dz;
+  const limitSquared = limit * limit;
+  if (limit >= 0 && squared < limitSquared * (1 - SQUARED_TIE_MARGIN)) return true;
+  if (squared > limitSquared * (1 + SQUARED_TIE_MARGIN)) return false;
+  return Math.hypot(dx, dz) <= limit;
+}
+
 export function distanceToSegment(p: Vec2, a: Vec2, b: Vec2): number {
   const abx = b.x - a.x;
   const abz = b.z - a.z;

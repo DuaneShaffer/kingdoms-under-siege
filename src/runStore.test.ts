@@ -64,6 +64,25 @@ describe('giving up a run', () => {
     expect(store.records.roll![0]).toMatchObject({ reached: 1, abandoned: false });
   });
 
+  it('records the saved run when a new run starts over it after a reload', () => {
+    const saved = { ...takeOpening(newRun(10), 0), battle: 2 };
+    new RunStore().save(saved);
+    const store = new RunStore();
+    const next = newRun(11);
+    store.begin(next, null);
+    expect(store.records).toMatchObject({ finished: 1, bestBattle: 3 });
+    expect(store.records.roll![0]).toMatchObject({ seed: 10, abandoned: true });
+    expect(new RunStore().load()).toEqual(next);
+  });
+
+  it('records the run in play when a new run starts over it', () => {
+    const store = new RunStore();
+    const playing = { ...takeOpening(newRun(12), 0), battle: 1 };
+    store.save(playing);
+    store.begin(newRun(13), playing);
+    expect(store.records).toMatchObject({ finished: 1, bestBattle: 2 });
+  });
+
   it('records nothing more for a run that is already over', () => {
     const store = new RunStore();
     const lost = finishBattle(takeOpening(newRun(8), 0), false, 0);

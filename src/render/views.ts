@@ -35,6 +35,7 @@ import * as C from './palette';
 interface EnemyView {
   model: EnemyModel;
   shadow: THREE.Mesh | null;
+  casters: THREE.Mesh[];
   kind: EnemyKind;
   radius: number;
   flying: boolean;
@@ -173,6 +174,8 @@ const WOLF_LEG_PHASES = [0, 0.3, Math.PI, Math.PI + 0.3];
 const TRAIL_INTERVAL: Record<ProjectileKind, number> = { arrow: 0, shell: 0.05, frost: 0.04 };
 
 const shadowGeometry = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+const BLOB_LIFT = 0.03;
+const BLOB_OPACITY = 0.25;
 const auraGeometry = new THREE.RingGeometry(0.96, 1, 64).rotateX(-Math.PI / 2);
 const boostGeometry = mergeGeometries(
   Array.from({ length: 6 }, (_, k) => new THREE.RingGeometry(0.62, 0.68, 4, 1, (k * Math.PI) / 3, Math.PI / 5)),
@@ -216,6 +219,7 @@ export class EntityViews {
   private targeted: TargetArea | null = null;
   private lifted: TowerModel | null = null;
   private time = 0;
+  private enemyShadows = true;
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, game: Game) {
     this.scene = scene;
@@ -260,6 +264,12 @@ export class EntityViews {
     this.game = game;
     this.livery = liveryFor(game);
     this.gates.setRoutes(game);
+  }
+
+  setEnemyShadows(cast: boolean): void {
+    if (cast === this.enemyShadows) return;
+    this.enemyShadows = cast;
+    for (const view of this.enemies.values()) this.applyEnemyShadow(view);
   }
 
   markKilled(id: number): void {
@@ -370,16 +380,15 @@ export class EntityViews {
     const heading = this.game.routeFor(enemy).headingAt(enemy.distance);
     model.root.rotation.y = heading;
     this.scene.add(model.root);
-    let shadow: THREE.Mesh | null = null;
-    if (flying) {
-      shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({ color: 0x1b2238, transparent: true, opacity: 0.25, depthWrite: false }));
-      shadow.scale.setScalar(enemy.spec.radius * 1.4);
-      this.scene.add(shadow);
-    }
+    const casters: THREE.Mesh[] = [];
+    model.root.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.castShadow) casters.push(o);
+    });
     const fraction = enemy.health / enemy.maxHealth;
     const view: EnemyView = {
       model,
-      shadow,
+      shadow: null,
+      casters,
       kind: enemy.kind,
       radius: enemy.spec.radius,
       flying,
@@ -399,13 +408,30 @@ export class EntityViews {
       chip: fraction,
       chipHold: 0,
     };
+    this.applyEnemyShadow(view);
     this.enemies.set(enemy.id, view);
     return view;
+  }
+
+  private applyEnemyShadow(view: EnemyView): void {
+    for (const mesh of view.casters) mesh.castShadow = this.enemyShadows;
+    const blob = view.flying || !this.enemyShadows;
+    if (blob && !view.shadow) {
+      view.shadow = new THREE.Mesh(shadowGeometry, new THREE.MeshBasicMaterial({ color: 0x1b2238, transparent: true, opacity: BLOB_OPACITY, depthWrite: false }));
+      view.shadow.scale.setScalar(view.radius * (view.flying ? 1.4 : 1));
+      view.shadow.position.copy(view.model.root.position).setY(BLOB_LIFT);
+      this.scene.add(view.shadow);
+    } else if (!blob && view.shadow) {
+      this.scene.remove(view.shadow);
+      (view.shadow.material as THREE.Material).dispose();
+      view.shadow = null;
+    }
   }
 
   private updateEnemy(view: EnemyView, enemy: Enemy, dt: number, flashDt: number): void {
     const { root, body } = view.model;
     root.position.set(enemy.x, 0, enemy.z);
+    if (view.shadow && !view.flying) view.shadow.position.set(enemy.x, BLOB_LIFT, enemy.z);
 
     const previous = view.heading;
     view.heading = lerpAngle(view.heading, this.game.routeFor(enemy).headingAt(enemy.distance), 1 - Math.exp(-dt * 12));
@@ -533,6 +559,7 @@ export class EntityViews {
       root.scale.setScalar(d.rootScale * (1 - 0.25 * sinkT));
       if (d.flying) fallFromSky(d, dt, sinkT);
       else topple(d, sinkT);
+      if (d.shadow && !d.flying) (d.shadow.material as THREE.MeshBasicMaterial).opacity = BLOB_OPACITY * (1 - sinkT);
       return true;
     });
   }
@@ -558,7 +585,7 @@ export class EntityViews {
       }
       if (l.shadow) {
         l.shadow.scale.setScalar(Math.max(0.001, l.shadowScale * (1 - t)));
-        l.shadow.position.set(root.position.x, 0.03, root.position.z);
+        l.shadow.position.set(root.position.x, BLOB_LIFT, root.position.z);
       }
       return true;
     });
@@ -943,7 +970,7 @@ function flap(view: EnemyView, enemy: Enemy): void {
   body.rotation.x = 0.08 * angle;
   body.rotation.z = view.turnLean;
   if (view.shadow) {
-    view.shadow.position.set(enemy.x, 0.03, enemy.z);
+    view.shadow.position.set(enemy.x, BLOB_LIFT, enemy.z);
     view.shadow.scale.setScalar(enemy.spec.radius * 1.4 * (1 + 0.08 * angle));
   }
 }
@@ -974,7 +1001,7 @@ function fallFromSky(d: DyingView, dt: number, sinkT: number): void {
   if (!d.shadow) return;
   const landed = d.startY > 0.01 ? 1 - altitude / d.startY : 1;
   d.shadow.scale.setScalar(d.radius * 1.4 * (1 + 0.3 * landed));
-  (d.shadow.material as THREE.MeshBasicMaterial).opacity = 0.25 * (1 - sinkT);
+  (d.shadow.material as THREE.MeshBasicMaterial).opacity = BLOB_OPACITY * (1 - sinkT);
 }
 
 const bannerWave = (y: number, t: number, seed: number) => Math.sin(t * 2.6 + y * 3.5 + seed) * 0.07 * (-y / 1.05);
@@ -1213,7 +1240,7 @@ class GateMarkers {
     this.markers = game.routes.map((route) => {
       const root = new THREE.Group();
       const chevrons = Array.from({ length: CHEVRONS_PER_GATE }, () => {
-        const material = new THREE.MeshBasicMaterial({ color: C.GULES, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+        const material = new THREE.MeshBasicMaterial({ color: C.GULES, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
         const chevron = new THREE.Mesh(this.geometry, material);
         chevron.rotation.x = -Math.PI / 2;
         chevron.position.y = 0.05;

@@ -43,31 +43,23 @@ export class Audio {
 
   constructor() {
     this.muted = localStorage.getItem(STORAGE_KEY) === 'muted';
-    const resume = () => {
-      const ctx = this.ensure();
-      void ctx?.resume().then(() => {
-        if (ctx.state !== 'running') return;
-        window.removeEventListener('pointerdown', unlock);
-        window.removeEventListener('keydown', unlock);
-      });
-    };
-    // Creating the context is slow, so it runs after the input task; Safari may refuse that start, and the next gesture resumes it.
-    const unlock = () => (this.context ? resume() : window.setTimeout(resume, 0));
-    window.addEventListener('pointerdown', unlock);
-    window.addEventListener('keydown', unlock);
+    const onGesture = () => this.sync(true);
+    window.addEventListener('pointerdown', onGesture);
+    window.addEventListener('keydown', onGesture);
+    document.addEventListener('visibilitychange', () => this.sync(false));
   }
 
   toggleMute(): boolean {
     this.muted = !this.muted;
     localStorage.setItem(STORAGE_KEY, this.muted ? 'muted' : 'on');
     if (this.master) this.master.gain.value = this.muted ? 0 : 0.5;
+    this.sync(true);
     return this.muted;
   }
 
   play(sound: Sound, pan = 0): void {
-    if (this.muted) return;
-    const ctx = this.ensure();
-    if (!ctx || ctx.state !== 'running') return;
+    const ctx = this.context;
+    if (this.muted || !ctx || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const gap = MIN_GAP[sound] ?? 0;
     if (now - (this.lastPlayed.get(sound) ?? -1) < gap) return;
@@ -117,6 +109,26 @@ export class Audio {
     panner.pan.value = Math.min(1, Math.max(-1, pan));
     panner.connect(this.master!);
     return panner;
+  }
+
+  private get wanted(): boolean {
+    return !this.muted && !document.hidden;
+  }
+
+  private sync(gesture: boolean): void {
+    const ctx = this.context;
+    if (!this.wanted) {
+      if (ctx?.state === 'running') void ctx.suspend().catch(() => {});
+    } else if (ctx) {
+      if (ctx.state !== 'running') void ctx.resume().catch(() => {});
+    } else if (gesture) {
+      // Creating the context is slow, so it runs after the input task; Safari may refuse that start, and the next gesture resumes it.
+      window.setTimeout(() => this.start(), 0);
+    }
+  }
+
+  private start(): void {
+    if (this.wanted) void this.ensure()?.resume().catch(() => {});
   }
 
   private ensure(): AudioContext | null {

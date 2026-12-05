@@ -70,6 +70,12 @@ export class RunStore {
     localStorage.removeItem(RUN_KEY);
   }
 
+  begin(next: RunState, current: RunState | null): void {
+    const previous = current ?? this.load();
+    if (previous) this.abandon(previous);
+    this.save(next);
+  }
+
   abandon(run: RunState): void {
     if (isRunOver(run)) return;
     if (run.status === 'opening') localStorage.removeItem(RUN_KEY);

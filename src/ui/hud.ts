@@ -99,6 +99,7 @@ const HONOUR_TOAST_MS = 5500;
 const ARMS_POP_MS = 1200;
 const ROLL_SHOWN = 8;
 const ROLL_SHOWN_COMPACT = 5;
+const NO_VOW = 'none';
 
 export interface TitleSeeds {
   daily: number;
@@ -753,7 +754,7 @@ export class Hud {
       this.livesStat.classList.toggle('is-low', game.lives <= LOW_LIVES);
     }
     this.app.classList.toggle('is-paused', state.paused && this.menu.hidden && this.ending.hidden && this.title.hidden && !game.over);
-    if (game.wavesStarted >= 2) this.help.classList.add('is-retired');
+    if (game.wavesStarted >= 2 && !this.help.classList.contains('is-retired')) this.help.classList.add('is-retired');
     if (this.coaching && game.towers.length) this.endCoaching();
     if (game.wavesStarted !== this.shownWave) {
       this.shownWave = game.wavesStarted;
@@ -785,6 +786,8 @@ export class Hud {
   private updateVow(game: Game): void {
     const id = this.vow;
     if (!id) {
+      if (this.shownVow === NO_VOW) return;
+      this.shownVow = NO_VOW;
       this.vowStatus.hidden = true;
       this.app.classList.remove('has-vow');
       return;
@@ -1542,7 +1545,7 @@ export class Hud {
   private updateTreasury(game: Game, state: HudState): void {
     const t = this.treasury;
     if (!t) return;
-    if (state.buildKind || state.abilityKind || state.marking || state.veteranArmed) this.closeTreasury();
+    if ((state.buildKind || state.abilityKind || state.marking || state.veteranArmed) && this.treasuryOpen) this.closeTreasury();
     const canLevy = game.canLevy();
     const canMuster = game.canMusterReserves();
     const key = `${game.crownsLeft}|${game.leviesLeft}|${canLevy}|${canMuster}|${game.over}`;

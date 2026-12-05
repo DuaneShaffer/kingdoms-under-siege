@@ -6,6 +6,7 @@ import {
   frameBudget,
   FrameGovernor,
   guessTier,
+  lighterTier,
   readSavedTier,
   resolveTier,
   stepTier,
@@ -28,7 +29,7 @@ function seeded(seed: number): () => number {
 
 describe('resolveTier', () => {
   it('keeps the current desktop look at the top tier', () => {
-    expect(resolveTier(5, desktop(1))).toEqual({ pixelRatio: 1, shadowMapSize: 2048, shadowEvery: 1, frameCapFps: 0, titleHalfRate: false });
+    expect(resolveTier(5, desktop(1))).toEqual({ pixelRatio: 1, shadowMapSize: 2048, shadowEvery: 1, enemyShadows: true, frameCapFps: 0, titleHalfRate: false });
   });
 
   it('steps the pixel ratio down on a hi-DPI screen', () => {
@@ -39,7 +40,23 @@ describe('resolveTier', () => {
   });
 
   it('matches the existing touch preset at the top tier', () => {
-    expect(resolveTier(5, phone)).toEqual({ pixelRatio: 1.5, shadowMapSize: 1024, shadowEvery: 1, frameCapFps: 0, titleHalfRate: true });
+    expect(resolveTier(5, phone)).toEqual({ pixelRatio: 1.5, shadowMapSize: 1024, shadowEvery: 1, enemyShadows: true, frameCapFps: 0, titleHalfRate: true });
+  });
+
+  it('never draws more shadow casters per frame on a lower tier', () => {
+    const casterLoad = (t: number) => {
+      const s = resolveTier(t, desktop(2));
+      return (s.enemyShadows ? 2 : 1) / s.shadowEvery;
+    };
+    for (let t = 1; t <= TOP_TIER; t++) expect(casterLoad(t - 1)).toBeLessThanOrEqual(casterLoad(t));
+    expect(casterLoad(0)).toBeLessThan(casterLoad(TOP_TIER - 1));
+  });
+});
+
+describe('lighterTier', () => {
+  it('finds the next tier down that cuts shadow work, passing over tiers that only ease the graphics card', () => {
+    expect([5, 4, 3, 2, 1, 0].map((t) => lighterTier(t, desktop(1)))).toEqual([4, 1, 1, 1, 1, 0]);
+    expect([5, 4, 2, 1].map((t) => lighterTier(t, phone))).toEqual([4, 1, 1, 1]);
   });
 });
 
@@ -375,11 +392,11 @@ describe('FrameGovernor on real devices', () => {
   });
 });
 
-function feedWork(governor: FrameGovernor, interval: number, workMs: number, durationMs: number, start: number, calm: boolean, budget = VSYNC_60): number {
+function feedWork(governor: FrameGovernor, interval: number, workMs: number, durationMs: number, start: number, calm: boolean, budget?: number): number {
   let now = start;
   while (now < start + durationMs) {
     now += interval;
-    governor.sample(interval, budget, now, calm, workMs);
+    governor.sample(interval, budget ?? (governor.capped ? 2 * VSYNC_60 : VSYNC_60), now, calm, workMs);
   }
   return now;
 }
@@ -412,6 +429,65 @@ describe('FrameGovernor when the processor is the bottleneck', () => {
     now = feedWork(governor, 2 * VSYNC_60, 15, 6000, now, true);
     expect(governor.capped).toBe(true);
     expect(governor.tier).toBe(TOP_TIER);
+  });
+});
+
+function feedPattern(governor: FrameGovernor, frame: (i: number) => [interval: number, work: number], budget: number, durationMs: number, start: number): number {
+  let now = start;
+  for (let i = 0; now < start + durationMs; i++) {
+    const [interval, work] = frame(i);
+    now += interval;
+    governor.sample(interval, budget, now, false, work);
+  }
+  return now;
+}
+
+describe('FrameGovernor when capped frames still miss', () => {
+  const desktopLighter = (t: number) => lighterTier(t, desktop(1));
+  const CAPPED_BUDGET = 2 * VSYNC_60;
+  const slowCapped = (): [number, number] => [3 * VSYNC_60, 30];
+
+  function cappedAtTop(): { governor: FrameGovernor; now: number } {
+    const governor = new FrameGovernor(TOP_TIER, TOP_TIER, desktopStep, desktopLighter);
+    const now = feedWork(governor, 2 * VSYNC_60, 15, 10000, 0, false);
+    expect(governor.capped).toBe(true);
+    expect(governor.tier).toBe(TOP_TIER);
+    return { governor, now };
+  }
+
+  it('lowers detail to the tiers that cut processor work, then stops at the last one', () => {
+    const { governor, now } = cappedAtTop();
+    const first = feedPattern(governor, slowCapped, CAPPED_BUDGET, 10000, now);
+    expect(governor.tier).toBe(4);
+    const second = feedPattern(governor, slowCapped, CAPPED_BUDGET, 10000, first);
+    expect(governor.tier).toBe(1);
+    feedPattern(governor, slowCapped, CAPPED_BUDGET, 60000, second);
+    expect(governor.tier).toBe(1);
+    expect(governor.capped).toBe(true);
+  });
+
+  function feedUntilDrop(governor: FrameGovernor, frame: (i: number) => [number, number], start: number): number {
+    let now = start;
+    for (let i = 0; governor.tier === TOP_TIER; i++) now = feedPattern(governor, () => frame(i), CAPPED_BUDGET, 1, now);
+    return now;
+  }
+
+  it('does not save a drop from a few capped misses', () => {
+    const { governor, now } = cappedAtTop();
+    const fewMisses = (i: number): [number, number] => (i % 120 < 12 ? [3 * VSYNC_60, 30] : [2 * VSYNC_60, 20]);
+    const dropped = feedUntilDrop(governor, fewMisses, now);
+    expect(governor.tier).toBe(4);
+    const calm = feedPattern(governor, () => [2 * VSYNC_60, 12], CAPPED_BUDGET, 25000, dropped);
+    expect(governor.tierToSave(calm, VSYNC_60)).toBeNull();
+    expect(governor.tier).toBe(4);
+  });
+
+  it('saves a drop once every capped frame misses and the tier has held for 20 s', () => {
+    const { governor, now } = cappedAtTop();
+    const droppedAt = feedUntilDrop(governor, slowCapped, now);
+    expect(governor.tier).toBe(4);
+    expect(governor.tierToSave(droppedAt + 19000, VSYNC_60)).toBeNull();
+    expect(governor.tierToSave(droppedAt + 20001, VSYNC_60)).toBe(4);
   });
 });
 

@@ -10,6 +10,7 @@ export interface Stage {
   hemi: THREE.HemisphereLight;
   gpu: string;
   readonly settings: QualitySettings;
+  readonly revision: number;
   setLighting(lighting: Lighting): void;
   followView(distance: number): void;
   setTier(tier: number): void;
@@ -137,7 +138,7 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
   renderer.shadowMap.autoUpdate = false;
   renderer.debug.checkShaderErrors = import.meta.env.DEV;
   renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault());
+  let revision = 0;
   host.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -155,6 +156,11 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
   let settings = resolveTier(tier, deviceLimits());
   sun.shadow.mapSize.setScalar(settings.shadowMapSize);
   let shadowDirty = true;
+  renderer.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault());
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    revision++;
+    shadowDirty = true;
+  });
   let frameIndex = 0;
   const shadowCamera = sun.shadow.camera;
   Object.assign(shadowCamera, {
@@ -194,6 +200,7 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
     hemi.intensity = preset.hemiIntensity;
     renderer.toneMappingExposure = preset.exposure;
     shadowDirty = true;
+    revision++;
     const root = document.documentElement.style;
     root.setProperty('--sky', hexString(preset.haze));
     root.setProperty('--vignette', preset.vignette);
@@ -249,6 +256,7 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(settings.pixelRatio);
     renderer.setSize(host.clientWidth, host.clientHeight);
+    revision++;
   };
   fitToHost();
 
@@ -294,6 +302,9 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
     gpu: gpuName(renderer.getContext()),
     get settings() {
       return settings;
+    },
+    get revision() {
+      return revision;
     },
     setLighting,
     followView,

@@ -317,7 +317,7 @@ export class Effects {
     );
 
     for (let i = 0; i < SHOCKWAVE_POOL; i++) {
-      const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+      const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
       const mesh = this.flatMesh(ringGeometry, material);
       this.rings.push({ mesh, material, radius: 1, age: 0, duration: 1, opacity: 0, hold: false });
     }
@@ -358,7 +358,7 @@ export class Effects {
       });
     }
 
-    this.frostWaveMaterial = new THREE.MeshBasicMaterial({ color: FROST_GLOW, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.frostWaveMaterial = new THREE.MeshBasicMaterial({ color: FROST_GLOW, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
     this.frostWaveMesh = this.flatMesh(frostWaveGeometry, this.frostWaveMaterial);
 
     for (let i = 0; i < FLOAT_POOL; i++) {

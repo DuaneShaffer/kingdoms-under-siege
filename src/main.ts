@@ -59,6 +59,7 @@ import {
   FrameGovernor,
   type GraphicsMode,
   guessTier,
+  lighterTier,
   LOW_TIER,
   readSavedTier,
   stepTier,
@@ -108,6 +109,7 @@ const GRAPHICS_STORAGE_KEY = 'kus-graphics';
 const QUALITY_STORAGE_KEY = 'kus.quality.v1';
 const GRAPHICS_MODES: readonly GraphicsMode[] = ['auto', 'high', 'low'];
 const FIRST_FRAME_HOLD_MS = 2000;
+const OVERLAY_SETTLE_MS = 1500;
 const FINALE_SECONDS = 1.2;
 const FINALE_TIME_SCALE = 0.3;
 const FINALE_ZOOM = 0.85;
@@ -164,6 +166,9 @@ let warming = true;
 let governor = startGovernor();
 let lastFrameAt = -1;
 let lastWorkMs = 0;
+let coveredSince: number | null = null;
+let resting = false;
+let restingRevision = -1;
 let elapsed = 0;
 let hover: THREE.Vector3 | null = null;
 let pointerDown: { id: number; x: number; y: number; touch: boolean; longPressed: boolean } | null = null;
@@ -274,6 +279,8 @@ function loadBattle(current: RunState, firstVisit = false): void {
   hud.hideMenu();
   hud.hideTitle();
   governor.hold(performance.now());
+  coveredSince = null;
+  resting = false;
 }
 
 function worldFor(g: Game): World {
@@ -302,10 +309,10 @@ function armsFor(boons: readonly string[] | undefined): Arms | null {
 }
 
 function beginRun(seed = randomSeed()): void {
-  if (run) store.abandon(run);
+  const next = newRun(seed);
+  store.begin(next, run);
   forgetLinkedSeed();
-  run = newRun(seed);
-  store.save(run);
+  run = next;
   enterRun(run);
 }
 
@@ -609,9 +616,19 @@ function startGovernor(): FrameGovernor {
         ? LOW_TIER
         : (readSavedTier(localStorage.getItem(QUALITY_STORAGE_KEY), stage.gpu) ?? guessTier(stage.gpu));
   const tier = state.graphics === 'auto' ? canonicalTier(start, deviceLimits()) : start;
-  stage.setTier(tier);
+  applyTier(tier);
   state.graphicsLowered = state.graphics === 'auto' && tier < TOP_TIER;
-  return new FrameGovernor(tier, TOP_TIER, (t, dir) => stepTier(t, dir, deviceLimits()));
+  return new FrameGovernor(
+    tier,
+    TOP_TIER,
+    (t, dir) => stepTier(t, dir, deviceLimits()),
+    (t) => lighterTier(t, deviceLimits()),
+  );
+}
+
+function applyTier(tier: number): void {
+  stage.setTier(tier);
+  views.setEnemyShadows(stage.settings.enemyShadows);
 }
 
 function setGraphics(mode: GraphicsMode): void {
@@ -634,7 +651,7 @@ function feedGovernor(interval: number, previousWorkMs: number, k: number, now: 
   }
   const calm = hud.titleOpen || state.paused || game.phase === 'planning';
   const next = governor.sample(interval, frameBudget(vsync.ms, k), now, calm, previousWorkMs);
-  if (next !== null) stage.setTier(next);
+  if (next !== null) applyTier(next);
   state.graphicsLowered = governor.tier < TOP_TIER || governor.capped;
   const save = governor.tierToSave(now, vsync.ms);
   if (save !== null) localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify({ tier: save, gpu: stage.gpu }));
@@ -1469,7 +1486,7 @@ function updatePendingEnding(dt: number): void {
 function frame(now: number): void {
   requestAnimationFrame(frame);
   vsync.add(now);
-  if (document.hidden) return;
+  if (document.hidden || restBehindOverlay(now)) return;
   const k = vsyncsPerFrame(vsync.ms, frameCapFps(), hud.titleOpen && stage.settings.titleHalfRate);
   if (lastFrameAt >= 0 && k > 1 && !dueForFrame(now - lastFrameAt, vsync.ms, k)) return;
   const workStart = performance.now();
@@ -1482,6 +1499,27 @@ function frame(now: number): void {
   else drawBattle(dt);
   feedGovernor(interval, lastWorkMs, k, now);
   lastWorkMs = performance.now() - workStart;
+}
+
+function restBehindOverlay(now: number): boolean {
+  const battleStill = state.paused && !game.over;
+  if (hud.titleOpen || !battleStill || !(hud.menuOpen || hud.endingOpen)) {
+    coveredSince = null;
+    resting = false;
+    return false;
+  }
+  coveredSince ??= now;
+  if (now - coveredSince < OVERLAY_SETTLE_MS) return false;
+  if (!resting) {
+    resting = true;
+    restingRevision = stage.revision;
+  } else if (stage.revision !== restingRevision) {
+    restingRevision = stage.revision;
+    drawBattle(0);
+  }
+  hud.syncSettings(state);
+  lastFrameAt = -1;
+  return true;
 }
 
 function drawTitle(dt: number): void {

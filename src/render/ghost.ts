@@ -38,7 +38,7 @@ export class PlacementGhost {
   constructor(scene: THREE.Scene) {
     this.surveyMesh = new THREE.Mesh(
       new THREE.BufferGeometry(),
-      new THREE.MeshBasicMaterial({ color: C.OR, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 }),
+      new THREE.MeshBasicMaterial({ color: C.OR, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 }),
     );
     this.surveyMesh.renderOrder = 1;
     this.surveyMesh.visible = false;
@@ -176,6 +176,7 @@ export class PlacementGhost {
         o.castShadow = false;
         const m = o.material as THREE.MeshStandardMaterial;
         m.transparent = true;
+        m.forceSinglePass = true;
         m.depthWrite = false;
         this.modelMaterials.push(m);
       }

@@ -48,7 +48,7 @@ import {
   type Loadout,
   type VeteranOrder,
 } from './loadout';
-import { distance, headingOf, seededRandom, toVec2, type Vec2 } from './math';
+import { distance, headingOf, seededRandom, toVec2, type Vec2, within } from './math';
 import { Route } from './route';
 import { distanceToRiver, generateObstacles, riversOf, type Obstacle, type River } from './terrain';
 
@@ -708,7 +708,7 @@ export class Game {
     this.craters = this.craters.filter((c) => (c.timeLeft -= dt) > 0);
     for (const crater of this.craters) {
       for (const enemy of this.enemies) {
-        if (enemy.alive && !enemy.spec.flying && distance(enemy, crater) <= crater.radius + enemy.spec.radius) enemy.miredTimeLeft = CRATER.linger;
+        if (enemy.alive && !enemy.spec.flying && within(enemy, crater, crater.radius + enemy.spec.radius)) enemy.miredTimeLeft = CRATER.linger;
       }
     }
   }
@@ -753,7 +753,7 @@ export class Game {
   }
 
   private enemiesWithin(center: Vec2, radius: number, includeBodies: boolean): Enemy[] {
-    return this.enemies.filter((e) => e.alive && distance(e, center) <= radius + (includeBodies ? e.spec.radius : 0));
+    return this.enemies.filter((e) => e.alive && within(e, center, radius + (includeBodies ? e.spec.radius : 0)));
   }
 
   private flightTime(tower: Tower, aim: Vec2): number {
@@ -791,18 +791,19 @@ export class Game {
     this.fire(tower, target, projectile);
   }
 
-  private canReach(tower: Tower, enemy: Enemy): boolean {
-    return enemy.alive && !(tower.stats.groundOnly && enemy.spec.flying) && distance(enemy, tower) <= reachOf(tower);
+  private canReach(tower: Tower, enemy: Enemy, reach: number): boolean {
+    return enemy.alive && !(tower.stats.groundOnly && enemy.spec.flying) && within(enemy, tower, reach);
   }
 
   private pickTarget(tower: Tower): Enemy | undefined {
+    const reach = reachOf(tower);
     const marked = this.markedId === null ? undefined : this.findEnemy(this.markedId);
-    if (marked && this.canReach(tower, marked)) return marked;
+    if (marked && this.canReach(tower, marked, reach)) return marked;
     let best: Enemy | undefined;
     let bestScore = -Infinity;
     for (const enemy of this.enemies) {
-      if (!this.canReach(tower, enemy)) continue;
-      const score = targetScore(tower.targetMode, enemy, distance(enemy, tower), this.routeFor(enemy).length);
+      if (!this.canReach(tower, enemy, reach)) continue;
+      const score = targetScore(tower.targetMode, enemy, tower, this.routeFor(enemy).length);
       if (score > bestScore) {
         bestScore = score;
         best = enemy;
@@ -1086,7 +1087,7 @@ function applySlow(enemy: Enemy, slow: Slow): void {
   enemy.slowTimeLeft = Math.max(enemy.slowTimeLeft, slow.duration);
 }
 
-function targetScore(mode: TargetMode, enemy: Enemy, distanceFromTower: number, routeLength: number): number {
+function targetScore(mode: TargetMode, enemy: Enemy, tower: Tower, routeLength: number): number {
   const remaining = routeLength - enemy.distance;
   switch (mode) {
     case 'first':
@@ -1096,6 +1097,6 @@ function targetScore(mode: TargetMode, enemy: Enemy, distanceFromTower: number, 
     case 'strongest':
       return enemy.health * 1000 - remaining;
     case 'closest':
-      return -distanceFromTower;
+      return -distance(enemy, tower);
   }
 }

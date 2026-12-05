@@ -5,6 +5,7 @@ export interface Tier {
   renderScale: number;
   shadowMapSize: number;
   shadowEvery: number;
+  enemyShadows: boolean;
   frameCapFps: number;
 }
 
@@ -19,17 +20,18 @@ export interface QualitySettings {
   pixelRatio: number;
   shadowMapSize: number;
   shadowEvery: number;
+  enemyShadows: boolean;
   frameCapFps: number;
   titleHalfRate: boolean;
 }
 
 export const TIERS: readonly Tier[] = [
-  { pixelRatioCap: 1, renderScale: 0.7, shadowMapSize: 1024, shadowEvery: 1, frameCapFps: 30 },
-  { pixelRatioCap: 1, renderScale: 0.85, shadowMapSize: 1024, shadowEvery: 2, frameCapFps: 0 },
-  { pixelRatioCap: 1, renderScale: 1, shadowMapSize: 1024, shadowEvery: 2, frameCapFps: 0 },
-  { pixelRatioCap: 1.5, renderScale: 1, shadowMapSize: 1024, shadowEvery: 2, frameCapFps: 0 },
-  { pixelRatioCap: 1.5, renderScale: 1, shadowMapSize: 2048, shadowEvery: 2, frameCapFps: 0 },
-  { pixelRatioCap: 2, renderScale: 1, shadowMapSize: 2048, shadowEvery: 1, frameCapFps: 0 },
+  { pixelRatioCap: 1, renderScale: 0.7, shadowMapSize: 1024, shadowEvery: 2, enemyShadows: false, frameCapFps: 30 },
+  { pixelRatioCap: 1, renderScale: 0.85, shadowMapSize: 1024, shadowEvery: 2, enemyShadows: false, frameCapFps: 0 },
+  { pixelRatioCap: 1, renderScale: 1, shadowMapSize: 1024, shadowEvery: 2, enemyShadows: true, frameCapFps: 0 },
+  { pixelRatioCap: 1.5, renderScale: 1, shadowMapSize: 1024, shadowEvery: 2, enemyShadows: true, frameCapFps: 0 },
+  { pixelRatioCap: 1.5, renderScale: 1, shadowMapSize: 2048, shadowEvery: 2, enemyShadows: true, frameCapFps: 0 },
+  { pixelRatioCap: 2, renderScale: 1, shadowMapSize: 2048, shadowEvery: 1, enemyShadows: true, frameCapFps: 0 },
 ];
 export const TOP_TIER = TIERS.length - 1;
 export const LOW_TIER = 0;
@@ -40,6 +42,7 @@ export function resolveTier(tier: number, device: DeviceLimits): QualitySettings
     pixelRatio: Math.min(device.devicePixelRatio, device.maxPixelRatio, t.pixelRatioCap) * t.renderScale,
     shadowMapSize: Math.min(t.shadowMapSize, device.maxShadowMapSize),
     shadowEvery: t.shadowEvery,
+    enemyShadows: t.enemyShadows,
     frameCapFps: t.frameCapFps,
     titleHalfRate: device.touch,
   };
@@ -52,6 +55,7 @@ function sameSettings(a: QualitySettings, b: QualitySettings): boolean {
     Math.round(a.pixelRatio * PIXEL_RATIO_STEPS) === Math.round(b.pixelRatio * PIXEL_RATIO_STEPS) &&
     a.shadowMapSize === b.shadowMapSize &&
     a.shadowEvery === b.shadowEvery &&
+    a.enemyShadows === b.enemyShadows &&
     a.frameCapFps === b.frameCapFps &&
     a.titleHalfRate === b.titleHalfRate
   );
@@ -63,6 +67,14 @@ export function stepTier(tier: number, dir: 1 | -1, device: DeviceLimits): numbe
   while (next >= 0 && next <= TOP_TIER && sameSettings(resolveTier(next, device), current)) next += dir;
   if (next < 0 || next > TOP_TIER) return tier;
   return dir > 0 ? canonicalTier(next, device) : next;
+}
+
+const shadowCasterLoad = (s: QualitySettings) => (s.enemyShadows ? 2 : 1) / s.shadowEvery;
+
+export function lighterTier(tier: number, device: DeviceLimits): number {
+  const load = shadowCasterLoad(resolveTier(tier, device));
+  for (let next = tier - 1; next >= 0; next--) if (shadowCasterLoad(resolveTier(next, device)) < load) return next;
+  return tier;
 }
 
 export function canonicalTier(tier: number, device: DeviceLimits): number {
@@ -185,6 +197,7 @@ export class FrameGovernor {
   private current: number;
   private readonly top: number;
   private readonly step: (tier: number, dir: 1 | -1) => number;
+  private readonly lighter: (tier: number) => number;
   private samples = 0;
   private misses = 0;
   private cpuMisses = 0;
@@ -203,10 +216,11 @@ export class FrameGovernor {
   private readonly failures = new Map<number, number>();
   private readonly blockedUntil = new Map<number, number>();
 
-  constructor(tier: number, top: number, step: (tier: number, dir: 1 | -1) => number) {
+  constructor(tier: number, top: number, step: (tier: number, dir: 1 | -1) => number, lighter = (t: number) => step(t, -1)) {
     this.current = this.persisted = tier;
     this.top = top;
     this.step = step;
+    this.lighter = lighter;
   }
 
   get tier(): number {
@@ -253,11 +267,12 @@ export class FrameGovernor {
     if (share > DOWN_SHARE) {
       const severe = share >= SEVERE_SHARE;
       this.cleanMs = 0;
-      if (!cpuBound) this.evidence += severe ? SAVE_EVIDENCE : 1;
+      if (!cpuBound || this.cpuCapped) this.evidence += severe ? SAVE_EVIDENCE : 1;
       if (!severe && ++this.strikes < 2) return null;
       this.strikes = 0;
       if (!cpuBound) return this.down(now, this.below(this.current, severe ? 2 : 1));
-      if (!this.cpuCapped) this.cap(now);
+      if (this.cpuCapped) return this.down(now, this.lighter(this.current));
+      this.cap(now);
       return null;
     }
     this.strikes = 0;

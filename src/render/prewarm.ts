@@ -22,6 +22,7 @@ function ghostCopy(kind: TowerKind): THREE.Object3D {
     if (!(o instanceof THREE.Mesh)) return;
     const material = (o.material as THREE.Material).clone();
     material.transparent = true;
+    material.forceSinglePass = true;
     material.depthWrite = false;
     o.material = material;
   });
