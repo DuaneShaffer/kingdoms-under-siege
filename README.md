@@ -26,10 +26,12 @@ Pushing to `main` runs the tests, builds, and deploys `dist/` to GitHub Pages (`
 | Cancel or deselect | Right-click or Esc |
 | Pause menu (resume, save and quit, abandon the run, sound) | Esc with nothing selected |
 | Inspect, upgrade, sell | Left-click a tower |
+| Upgrade the selected tower | Z (first branch) / X (second branch) |
 | Start the next wave, or call it early | Space |
+| King's Mark (every tower in reach shoots that enemy first) | R, then click an enemy; R with the pointer on an enemy marks it at once |
 | Volley (aim, then click) | Q |
 | Winter's Breath | E |
-| Pause / change speed | P / F, or the buttons in the wave panel |
+| Pause / change speed | P / F (cycles 1×, 2×, 3×, ½×), or the buttons in the wave panel |
 | Mute | M |
 | Look around | Right-drag, middle-drag, or WASD / arrow keys; scroll to zoom |
 
@@ -38,12 +40,13 @@ On a phone or tablet:
 | Action | Touch |
 | --- | --- |
 | Build | Tap a tower card, tap the field to preview the spot, tap it again to build |
+| King's Mark | Tap the crown shield, then tap an enemy |
 | Volley | Tap the ability, tap the field to aim, tap inside the circle to fire |
 | Cancel | The Cancel button, or press and hold on the field |
 | Inspect, upgrade, sell | Tap a tower |
 | Look around | Drag with one finger; pinch to zoom |
 
-You can build and upgrade during a wave. Screen shake can be turned off in the pause menu. Graphics detail adjusts itself to your device; you can set it to High or Low under Settings on the title screen or in the pause menu. The game pauses itself if you switch away from the tab.
+You can build and upgrade during a wave. Any click, tap or key skips the opening sweep along the road. Screen shake can be turned off, and Auto-start (the next wave marches 4 seconds after the field clears) turned on, under Settings on the title screen or in the pause menu. Graphics detail adjusts itself to your device; you can set it to High or Low under Settings on the title screen or in the pause menu. The game pauses itself if you switch away from the tab.
 
 ## How it plays
 
@@ -51,6 +54,7 @@ You can build and upgrade during a wave. Screen shake can be turned off in the p
 - **Rewards.** After each win, take one of three rewards for free: a new tower (your first one each battle is free), a new ability, or a boon. Boons boost one tower, a whole category of towers (arrow, siege, frost, support) or the kingdom (gold, lives, ability recharge).
 - **Crowns and the market.** Each win also pays Crowns: 3 for the victory, +2 if no lives were lost (+1 for losing 1–3), and +1 for every 3 waves called early (up to +3). Spend them at the market on the same screen, which stocks four more rewards: a tower costs 8, an ability 5, most boons 4 or 5, and Mended Walls 3. Buy as many as you can afford. Restocking the market costs 1 Crown, then 2, then 3 on the same screen. Unspent Crowns carry over to the next battle.
 - **Battlefields.** The run opens at Ashford Meadow (one road), then visits Twin Fords (two gates whose roads merge) and Riverbend (a road that crosses a river three times; nothing can be built on water), then two harder repeats. Every battle brings more enemies with more health. The next battlefield is shown when you choose a reward.
+- **Seeds.** Every run has a three-word seed, such as Amber-Heron-Ford, that fixes its battles and rewards. The end screens show it with a Copy summary link. The title offers a **daily muster**, the same seed for everyone that day (UTC). A link ending in `?seed=Amber-Heron-Ford` (or a number, or `?seed=daily`) opens the title ready to start that run.
 - **Saving.** The run is saved in the browser between battles. "Save and quit" or closing the tab keeps it; continuing restarts the current battle from its first wave with the lives you had going in.
 - **Watchtower**: cheap single-target arrows. Branches into **Longbow** (range, heavy hits that get through armor) or **Rapid Fire**.
 - **Bombard**: slow shells that land where the enemy is going to be and hit everything in the blast. **Siege Shell** or **Scattershot**. Can't hit flyers.
@@ -59,7 +63,9 @@ You can build and upgrade during a wave. Screen shake can be turned off in the p
 - Each tower has two ranks per branch. Picking a branch closes the other one.
 - **Enemies**: goblins, wolves (fast packs), orcs, shamans (heal the enemies around them), harpies (fly straight at the castle, ignoring the road) and armored knights. Armor takes a flat amount off every hit, down to a floor of 20% of the hit.
 - **Calling a wave early** sends it while the last one is still on the road, for bonus gold that grows with how many enemies are still out. The gates that the next wave uses are marked with red chevrons.
+- **The King's Mark** is free from the first battle: mark one enemy and every tower that can reach it shoots it first, whatever its targeting. It recharges in 8 seconds and stays on the enemy until it dies or reaches the castle. Use it on shamans and knights.
 - **Abilities**: Volley rains arrows on a circle you pick; Winter's Breath slows everything on the field. Both recharge over time.
+- A small gold diamond over a tower means you can afford its next rank.
 - Each tower can target First, Last, Strong or Close. Selling refunds 70% of everything spent on the tower.
 - The end screen shows damage and kills per tower, lives lost per wave, and where the gold went.
 

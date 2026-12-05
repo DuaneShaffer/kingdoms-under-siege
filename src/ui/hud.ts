@@ -1,11 +1,13 @@
 import { ABILITIES } from '../data/abilities';
 import { BOONS } from '../data/boons';
-import { ENEMIES, ENEMY_NOTES } from '../data/enemies';
+import { ENEMIES, ENEMY_NOTES, PLATE_ARMOR } from '../data/enemies';
 import { LEVELS } from '../data/levels';
 import { TOWERS } from '../data/towers';
-import type { AbilityKind, BoonScope, BoonSpec, EnemyKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier } from '../data/types';
+import type { AbilityKind, BoonScope, BoonSpec, EnemyKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier, WaveGroup } from '../data/types';
 import { canBuy, canReroll, describeReward, type Earnings, earningsFor, type Reward, RUN_LENGTH, rerollCost, type RunState, type ShopItem } from '../run';
-import type { RunRecords } from '../runStore';
+import { previewReward, type OwnedTower } from '../rewardPreview';
+import { dayKey, type RunRecords } from '../runStore';
+import { seedName } from '../seedWords';
 import type { Buff, Tower } from '../sim/entities';
 import type { Game, Phase } from '../sim/game';
 import type { GraphicsMode } from '../render/quality';
@@ -15,6 +17,7 @@ import { icon, ICON_SPRITE, type IconName } from './icons';
 export interface HudActions {
   selectBuild(kind: TowerKind): void;
   selectAbility(kind: AbilityKind): void;
+  selectMark(): void;
   startWave(): void;
   togglePause(): void;
   setSpeed(speed: number): void;
@@ -24,8 +27,11 @@ export interface HudActions {
   deselect(): void;
   toggleSound(): void;
   toggleShake(): void;
+  toggleAutoStart(): void;
   setGraphics(mode: GraphicsMode): void;
   newRun(): void;
+  dailyMuster(): void;
+  startLinked(): void;
   continueRun(): void;
   takeFree(index: number): void;
   buy(index: number): void;
@@ -41,6 +47,7 @@ export interface HudActions {
 export interface HudState {
   buildKind: TowerKind | null;
   abilityKind: AbilityKind | null;
+  marking: boolean;
   selectedTowerId: number | null;
   paused: boolean;
   speed: number;
@@ -48,18 +55,33 @@ export interface HudState {
   shake: boolean;
   graphics: GraphicsMode;
   graphicsLowered: boolean;
+  autoStart: boolean;
+  autoStartLeft: number | null;
 }
 
-const LAYOUT_SETTLE_MS = 450;
+const DOUBLE_PRESS_MS = 350;
+const DOUBLE_PRESS_PX = 24;
 const SELL_CONFIRM_DELAY_MS = 500;
 const SELL_CONFIRM_WINDOW_MS = 3000;
 const GOLD_PULSE_GAP_MS = 150;
 const GOLD_BONUS_GLOW = 25;
 const LOW_LIVES = 5;
+const PREVIEW_LINES = 2;
+const COPIED_MS = 2400;
+
+export interface TitleSeeds {
+  daily: number;
+  linked: number | null;
+  unknown: string | null;
+}
 
 export type BannerTone = 'wave' | 'early' | 'clear' | 'final' | 'victory' | 'defeat';
 
 export const ABILITY_KEYS: Record<AbilityKind, string> = { volley: 'Q', freeze: 'E' };
+export const MARK_KEY = 'R';
+export const UPGRADE_KEYS = ['Z', 'X'] as const;
+export const MARK_NAME = 'King’s Mark';
+const MARK_DESCRIPTION = 'Every tower that can reach the marked enemy shoots it first.';
 
 const TARGET_LABELS: Record<TargetMode, string> = {
   first: 'First',
@@ -83,12 +105,18 @@ const TRACK_STATUS: Record<string, string> = { done: 'held', lost: 'fallen', cur
 
 const TARGET_ORDER = Object.keys(TARGET_LABELS) as TargetMode[];
 
-const SPEEDS = [1, 2, 3];
+export const SPEEDS = [0.5, 1, 2, 3];
+
+export function speedLabel(speed: number): string {
+  return speed === 0.5 ? '½×' : `${speed}×`;
+}
 
 const TOUCH_UI_CLASS = 'touch';
 const COMPACT_UI_CLASS = 'compact';
 const COACH_MS = 8400;
 const NOTE_MS = 7000;
+const LESSON_MS = 14000;
+const MARK_LESSON_KEY = 'kus.lesson.mark';
 const INTRO_MS = 2400;
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -144,9 +172,17 @@ interface AbilityButton {
   fill: HTMLElement;
   time: HTMLElement;
   charge: number;
-  seconds: number;
+  status: string;
   ready: boolean | null;
   pressed: boolean | null;
+}
+
+type AbilitySlot = AbilityKind | 'mark';
+
+interface Press {
+  at: number;
+  x: number;
+  y: number;
 }
 
 interface CostButton {
@@ -219,6 +255,19 @@ export class Hud {
   private readonly marchButton = byId<HTMLButtonElement>('march');
   private readonly marchLabel = byId('march-label');
   private readonly endingStatus = byId('ending-status');
+  private readonly seedLabel = byId('seed-label');
+  private readonly seedWords = byId('seed-words');
+  private readonly copyButton = byId<HTMLButtonElement>('copy-summary');
+  private readonly summaryFallback = byId('summary-fallback');
+  private readonly startLinked = byId<HTMLButtonElement>('start-linked');
+  private readonly daily = byId('daily');
+  private readonly dailyMuster = byId<HTMLButtonElement>('daily-muster');
+  private readonly musterNote = byId('muster-note');
+  private readonly titleStatus = byId('title-status');
+  private summaryText = '';
+  private copiedTimer = 0;
+  private built: OwnedTower[] = [];
+  private titleRun: RunState | null = null;
   private shownReward = { lives: 0, freeTaken: false };
   private readonly menu = byId('menu');
   private readonly menuCard = byId('menu-card');
@@ -226,6 +275,8 @@ export class Hud {
   private readonly menuSound = byId<HTMLButtonElement>('menu-sound');
   private readonly menuShake = byId<HTMLButtonElement>('menu-shake');
   private readonly menuShakeNote = byId('menu-shake-note');
+  private readonly menuAutoStart = byId<HTMLButtonElement>('menu-autostart');
+  private readonly herald = byId('herald');
   private readonly menuGraphics = byId('menu-graphics');
   private readonly graphicsChoices = [...this.menuGraphics.querySelectorAll<HTMLButtonElement>('[data-graphics]')];
   private readonly menuGraphicsNote = byId('menu-graphics-note');
@@ -254,7 +305,7 @@ export class Hud {
   private readonly enemyNote = byId('enemy-note');
   private readonly backdrop = [this.pennant, document.querySelector<HTMLElement>('.sidebar')!, this.boons, this.dock];
   private readonly forgeButtons = new Map<TowerKind, ForgeButton>();
-  private readonly abilityButtons = new Map<AbilityKind, AbilityButton>();
+  private readonly abilityButtons = new Map<AbilitySlot, AbilityButton>();
   private costButtons: CostButton[] = [];
   private rendered = new Map<string, string>();
   private lastGame: Game | null = null;
@@ -271,9 +322,11 @@ export class Hud {
   private shownSpeed = NaN;
   private shownMuted: boolean | null = null;
   private shownShake: 'on' | 'off' | 'reduced' | null = null;
+  private shownAutoStart: boolean | null = null;
+  private shownCountdown: number | null = null;
   private shownGraphics: string | null = null;
   private inspected: InspectedTower | null = null;
-  private actionKind: TowerKind | AbilityKind | null | undefined = undefined;
+  private actionKind: TowerKind | AbilitySlot | null | undefined = undefined;
   private actionCost = NaN;
   private cursorText: string | null = null;
   private cursorInvalid = false;
@@ -282,6 +335,12 @@ export class Hud {
   private touchHintText: string | null = null;
   private toastTimer = 0;
   private inspectorChangedAt = 0;
+  private press: Press | null = null;
+  private releaseBeforePress: Press | null = null;
+  private lastRelease: Press | null = null;
+  private lessonHtml = '';
+  private markTaught = localStorage.getItem(MARK_LESSON_KEY) !== null;
+  private lessonTimer = 0;
   private sellArmedAt = 0;
   private sellDisarmTimer = 0;
   private coaching = false;
@@ -304,6 +363,15 @@ export class Hud {
       },
       { capture: true, passive: true },
     );
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        this.releaseBeforePress = this.lastRelease;
+        this.press = { at: performance.now(), x: e.clientX, y: e.clientY };
+      },
+      { capture: true, passive: true },
+    );
+    window.addEventListener('pointerup', (e) => (this.lastRelease = { at: performance.now(), x: e.clientX, y: e.clientY }), { capture: true, passive: true });
     this.speedCycle.addEventListener('click', () => actions.setSpeed(SPEEDS[(SPEEDS.indexOf(this.shownSpeed) + 1) % SPEEDS.length]));
     this.pauseToggle.addEventListener('click', () => actions.togglePause());
     byId('menu-toggle').addEventListener('click', () => actions.openMenu());
@@ -322,10 +390,14 @@ export class Hud {
     this.menuShake.addEventListener('click', () => {
       if (!reducedMotion.matches) actions.toggleShake();
     });
+    this.menuAutoStart.addEventListener('click', () => actions.toggleAutoStart());
     for (const choice of this.graphicsChoices) choice.addEventListener('click', () => actions.setGraphics(choice.dataset.graphics as GraphicsMode));
     this.menuGraphics.addEventListener('keydown', (e) => this.onGraphicsKey(e));
     byId('continue-run').addEventListener('click', () => actions.continueRun());
     byId('new-run').addEventListener('click', () => actions.newRun());
+    this.startLinked.addEventListener('click', () => this.confirmOverSaved(this.startLinked, () => actions.startLinked()));
+    this.dailyMuster.addEventListener('click', () => this.confirmOverSaved(this.dailyMuster, () => actions.dailyMuster()));
+    this.copyButton.addEventListener('click', () => void this.copySummary());
     this.inspector.addEventListener('click', (e) => this.onInspectorClick(e));
     this.endingRewards.addEventListener('click', (e) => {
       const card = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-reward]');
@@ -363,7 +435,7 @@ export class Hud {
     delete abandon.dataset.armed;
     const notes = [...new Set([...(game.phase === 'wave' ? freshEnemies(game, game.wavesStarted - 1) : []), ...freshEnemies(game, game.wavesStarted)])];
     this.menuNotes.hidden = notes.length === 0;
-    this.menuNotes.innerHTML = notes.length ? `<h3>New enemies</h3>${notes.map((k) => `<p>${token(k)}<span><strong>${ENEMIES[k].name}.</strong> ${ENEMY_NOTES[k]}</span></p>`).join('')}` : '';
+    this.menuNotes.innerHTML = notes.length ? `<h3>New enemies</h3>${notes.map((k) => `<p>${token(k)}<span><strong>${ENEMIES[k].name}.</strong> ${this.enemyNoteText(k)}</span></p>`).join('')}` : '';
     this.menuCard.scrollTop = 0;
     focusEntry(byId('menu-resume'), this.menuCard);
   }
@@ -430,15 +502,20 @@ export class Hud {
     this.actionCost = NaN;
     this.notedWave = -1;
     this.hideEnemyNote();
+    this.clearLesson();
   }
 
   private syncEnemyNote(game: Game): void {
     const index = game.phase === 'planning' ? game.wavesStarted : game.phase === 'wave' ? game.wavesStarted - 1 : -1;
     if (index <= this.notedWave) return;
     let kind: EnemyKind | undefined;
-    while (this.notedWave < index) kind ??= freshEnemies(game, ++this.notedWave)[0];
+    while (this.notedWave < index) {
+      this.notedWave++;
+      kind ??= freshEnemies(game, this.notedWave)[0];
+    }
     if (!kind) return;
-    this.enemyNote.innerHTML = `${token(kind)}<span><strong>New: ${ENEMIES[kind].name}.</strong> ${ENEMY_NOTES[kind]}</span>`;
+    this.enemyNote.innerHTML = `${token(kind)}<span><strong>New: ${ENEMIES[kind].name}.</strong> ${this.enemyNoteText(kind)}</span>`;
+    this.enemyNote.classList.remove('is-lesson');
     this.enemyNote.hidden = false;
     window.clearTimeout(this.noteTimer);
     this.noteTimer = window.setTimeout(() => this.hideEnemyNote(), NOTE_MS);
@@ -447,6 +524,43 @@ export class Hud {
   private hideEnemyNote(): void {
     window.clearTimeout(this.noteTimer);
     this.enemyNote.hidden = true;
+  }
+
+  markUsed(): void {
+    if (this.markTaught) return;
+    this.markTaught = true;
+    localStorage.setItem(MARK_LESSON_KEY, 'seen');
+  }
+
+  private enemyNoteText(kind: EnemyKind): string {
+    if (kind !== 'knight' || this.markTaught) return ENEMY_NOTES[kind] ?? '';
+    const how = isTouchUi() ? 'tap the crown shield, then the knight' : `press ${MARK_KEY}, then click it`;
+    return `${ENEMY_NOTES[kind]} Mark it: ${how}. Every tower in reach shoots it first.`;
+  }
+
+  private renderNewEnemyNotes(game: Game): string {
+    return freshEnemies(game, game.wavesStarted).map((k) => `<p>${token(k)}<span><strong>New: ${ENEMIES[k].name}.</strong> ${this.enemyNoteText(k)}</span></p>`).join('');
+  }
+
+  lesson(kind: EnemyKind, title: string, text: string): void {
+    const body = `${token(kind)}<span><strong>${title}</strong> ${text}</span>`;
+    this.lessonHtml = `<p class="lesson">${body}</p>`;
+    this.councilPhase = null;
+    this.enemyNote.innerHTML = body;
+    this.enemyNote.classList.add('is-lesson');
+    this.enemyNote.hidden = false;
+    window.clearTimeout(this.noteTimer);
+    this.noteTimer = window.setTimeout(() => this.hideEnemyNote(), NOTE_MS);
+    window.clearTimeout(this.lessonTimer);
+    this.lessonTimer = window.setTimeout(() => this.clearLesson(), LESSON_MS);
+    this.announce(`${title} ${text}`);
+  }
+
+  private clearLesson(): void {
+    window.clearTimeout(this.lessonTimer);
+    if (!this.lessonHtml) return;
+    this.lessonHtml = '';
+    this.councilPhase = null;
   }
 
   private playIntro(game: Game, run: RunState): void {
@@ -573,8 +687,10 @@ export class Hud {
     this.restartAnimation(this.frostOverlay, 'is-active');
   }
 
-  showEnding(game: Game, run: RunState): void {
+  showEnding(game: Game, run: RunState, summary: string, daily: boolean): void {
     this.ending.hidden = false;
+    this.built = game.towers.map(({ kind, branch, tier }) => ({ kind, branch, tier }));
+    this.showSeed(run.seed, summary, daily);
     this.syncBackdrop();
     const place = game.level.name;
     const lost = run.status === 'lost';
@@ -592,7 +708,7 @@ export class Hud {
       detail = `You held all ${run.battles.length} battles with ${countLives(run.lives)} to spare.`;
     } else {
       title = `${place} has fallen`;
-      detail = `The run ends at battle ${run.battle + 1} of ${run.battles.length}, during wave ${game.wavesStarted} of ${game.totalWaves}.`;
+      detail = `The run ends at battle ${run.battle + 1} of ${run.battles.length}, during wave ${game.wavesStarted} of ${game.totalWaves}. ${describeLosses(game)}`.trim();
     }
     this.endingTitle.textContent = title;
     this.endingDetail.textContent = detail;
@@ -658,13 +774,14 @@ export class Hud {
   private renderMarket(run: RunState): void {
     const taken = run.freeChoice;
     this.endingRewards.classList.toggle('is-taken', run.freeTaken);
-    this.endingRewards.innerHTML = run.offer.map((reward, i) => renderReward(reward, i, run.freeTaken, i === taken)).join('');
+    const preview = (reward: Reward) => previewReward(reward, run, this.built, PREVIEW_LINES);
+    this.endingRewards.innerHTML = run.offer.map((reward, i) => renderReward(reward, i, run.freeTaken, i === taken, preview(reward))).join('');
     this.shownReward = { lives: run.lives, freeTaken: run.freeTaken };
     this.endingDetail.innerHTML = rewardDetail(run);
     this.freeNote.textContent = run.freeTaken ? '' : 'Choose one';
     this.receipt.hidden = run.bought.length === 0;
     this.receipt.textContent = `Bought here: ${run.bought.map((r) => describeReward(r).name).join(', ')}`;
-    this.endingShop.innerHTML = run.shop.map((item, i) => renderWare(item, i, run)).join('');
+    this.endingShop.innerHTML = run.shop.map((item, i) => renderWare(item, i, run, item.sold ? [] : preview(item.reward))).join('');
     this.purseCount.textContent = String(run.crowns);
     this.purseUnit.textContent = run.crowns === 1 ? 'Crown' : 'Crowns';
     const cost = rerollCost(run);
@@ -691,18 +808,85 @@ export class Hud {
     this.syncBackdrop();
   }
 
-  showTitle(run: RunState | null, records: RunRecords): void {
+  showTitle(run: RunState | null, records: RunRecords, seeds: TitleSeeds): void {
     this.titleSettings.append(this.settings);
     this.title.hidden = false;
     this.app.classList.add('is-title');
     this.app.classList.remove('is-paused');
-    byId('continue-run').hidden = !run;
+    this.titleRun = run;
+    const linked = seeds.linked;
+    const continueRun = byId('continue-run');
+    continueRun.hidden = !run;
+    continueRun.className = `button ${linked === null ? 'button--primary' : 'button--quiet'}`;
+    continueRun.textContent = linked === null ? 'Continue run' : 'Continue your saved run';
     const newRun = byId('new-run');
+    newRun.hidden = linked !== null;
     newRun.textContent = run ? 'Abandon it and start a new run' : 'Start a new run';
     newRun.className = `button ${run ? 'button--quiet' : 'button--primary'}`;
-    byId('run-summary').innerHTML = run ? `<div class="run-card"><p>${describeSavedRun(run)}</p>${renderTrack(run)}</div>` : '';
+    this.startLinked.hidden = linked === null;
+    this.startLinked.textContent = 'Start this run';
+    delete this.startLinked.dataset.armed;
+    const shared = linked === null ? '' : `<div class="run-card run-card--shared"><p>${describeLinkedRun(linked, seeds.daily)}${run ? ' Starting it ends your saved run.' : ''}</p></div>`;
+    const unknown =
+      seeds.unknown === null
+        ? ''
+        : `<div class="run-card"><p>That run link (<span class="seed__words">${escapeHtml(seeds.unknown)}</span>) isn’t a seed we know. Start a new run, or play today’s muster.</p></div>`;
+    const saved = !run ? '' : linked === null ? `<div class="run-card"><p>${describeSavedRun(run)}</p>${renderTrack(run)}</div>` : `<div class="run-card"><p>${describeSavedRunBriefly(run)}</p></div>`;
+    byId('run-summary').innerHTML = unknown + shared + saved;
+    this.daily.hidden = linked !== null;
+    this.showMuster(run, records, seeds.daily);
     byId('records').textContent = describeRecords(records);
-    (run ? byId('continue-run') : newRun).focus({ preventScroll: true });
+    (linked !== null ? this.startLinked : run ? continueRun : newRun).focus({ preventScroll: true });
+  }
+
+  private showMuster(run: RunState | null, records: RunRecords, daily: number): void {
+    const marching = run?.seed === daily;
+    this.dailyMuster.hidden = marching;
+    this.dailyMuster.innerHTML = `Play today’s muster: <span class="seed__words">${seedName(daily)}</span>`;
+    delete this.dailyMuster.dataset.armed;
+    const today = records.daily?.day === dayKey() ? records.daily : undefined;
+    const result = today ? (today.won ? ' You held it today.' : ` Today you reached battle ${today.reached} of ${RUN_LENGTH}.`) : '';
+    this.musterNote.textContent = marching ? `Your saved run is today’s muster, ${seedName(daily)}.` : `The same five battles for everyone; a new muster at ${nextMusterTime()}.${result}`;
+  }
+
+  private confirmOverSaved(button: HTMLButtonElement, start: () => void): void {
+    if (!this.titleRun || button.dataset.armed) {
+      start();
+      return;
+    }
+    button.dataset.armed = 'true';
+    button.textContent = `${tapOrClick()} again to abandon your saved run`;
+    this.titleStatus.textContent = `${tapOrClick()} again to abandon your saved run.`;
+  }
+
+  private showSeed(seed: number, summary: string, daily: boolean): void {
+    this.summaryText = summary;
+    this.seedLabel.textContent = daily ? 'Daily muster' : 'Seed';
+    this.seedWords.textContent = seedName(seed);
+    this.summaryFallback.hidden = true;
+    window.clearTimeout(this.copiedTimer);
+    this.copyButton.textContent = 'Copy summary';
+  }
+
+  private async copySummary(): Promise<void> {
+    const text = this.summaryText;
+    const copied = await copyText(text);
+    this.copyButton.focus({ preventScroll: true });
+    if (!copied) {
+      this.summaryFallback.textContent = text;
+      this.summaryFallback.hidden = false;
+      this.summaryFallback.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(this.summaryFallback);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      this.endingStatus.textContent = 'This browser blocked copying. The summary is shown and selected so you can copy it.';
+      return;
+    }
+    this.copyButton.textContent = 'Copied';
+    this.endingStatus.textContent = `Summary copied: ${text}`;
+    window.clearTimeout(this.copiedTimer);
+    this.copiedTimer = window.setTimeout(() => (this.copyButton.textContent = 'Copy summary'), COPIED_MS);
   }
 
   hideTitle(): void {
@@ -729,11 +913,13 @@ export class Hud {
   }
 
   private updateCouncil(game: Game, state: HudState): void {
-    if (game.phase !== this.councilPhase || game.wavesStarted !== this.councilWaves || game.outstandingEnemies !== this.councilEnemies) {
+    const countdown = state.autoStartLeft === null ? null : Math.max(1, Math.ceil(state.autoStartLeft));
+    if (game.phase !== this.councilPhase || game.wavesStarted !== this.councilWaves || game.outstandingEnemies !== this.councilEnemies || countdown !== this.shownCountdown) {
       this.councilPhase = game.phase;
       this.councilWaves = game.wavesStarted;
       this.councilEnemies = game.outstandingEnemies;
-      this.renderCouncil(game);
+      this.shownCountdown = countdown;
+      this.renderCouncil(game, countdown);
     }
     if (state.paused !== this.shownPaused) {
       this.shownPaused = state.paused;
@@ -746,9 +932,9 @@ export class Hud {
     if (state.speed !== this.shownSpeed) {
       this.shownSpeed = state.speed;
       for (const b of this.speedButtons) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === state.speed));
-      this.speedCycle.textContent = `${state.speed}×`;
+      this.speedCycle.textContent = speedLabel(state.speed);
       this.speedCycle.setAttribute('aria-label', `Game speed ${state.speed}×`);
-      this.speedCycle.classList.toggle('is-fast', state.speed > 1);
+      this.speedCycle.classList.toggle('is-fast', state.speed !== 1);
     }
     this.syncSettings(state);
   }
@@ -772,6 +958,10 @@ export class Hud {
         this.menuShake.removeAttribute('aria-disabled');
         this.menuShake.removeAttribute('aria-describedby');
       }
+    }
+    if (state.autoStart !== this.shownAutoStart) {
+      this.shownAutoStart = state.autoStart;
+      showSetting(this.menuAutoStart, state.autoStart);
     }
     const graphics = `${state.graphics}:${state.graphicsLowered}`;
     if (graphics !== this.shownGraphics) {
@@ -800,7 +990,7 @@ export class Hud {
     this.actions.setGraphics(target.dataset.graphics as GraphicsMode);
   }
 
-  private renderCouncil(game: Game): void {
+  private renderCouncil(game: Game, countdown: number | null): void {
     const next = game.nextWave;
     const nextNumber = game.wavesStarted + 1;
     const active = game.activeWaves;
@@ -829,7 +1019,8 @@ export class Hud {
       : '';
     const previewLabel = game.phase === 'wave' && next ? `<li class="muster__next"><span>Next<span class="muster__up"> up:</span></span></li>` : '';
     this.setHtml('wave-preview', this.wavePreview, previewLabel + preview);
-    this.setHtml('wave-notes', this.waveNotes, next ? renderNewEnemyNotes(game) : '');
+    this.setHtml('wave-notes', this.waveNotes, this.lessonHtml + (next ? this.renderNewEnemyNotes(game) : ''));
+    this.setHtml('herald', this.herald, renderHerald(game));
     this.syncEnemyNote(game);
 
     this.startWave.disabled = !game.canStartWave;
@@ -838,7 +1029,9 @@ export class Hud {
     let label: string;
     if (!next) label = game.over ? 'Battle over' : 'Last wave on the road';
     else if (game.phase === 'wave')
-      label = `<span class="call__long">Call wave ${nextNumber} early, +${game.earlyCallBonus}g</span><span class="call__short">Wave ${nextNumber} early <span class="call__bonus">+${game.earlyCallBonus}g</span></span>`;
+      label = `<span class="call__long">Call wave ${nextNumber} early, +${game.earlyCallBonus}g<span class="call__stack">${game.outstandingEnemies} left in ${active.length > 1 ? `waves ${active[0]} to ${active[active.length - 1]}` : `wave ${active[0] ?? game.wavesStarted}`}</span></span><span class="call__short">Wave ${nextNumber} early <span class="call__bonus">+${game.earlyCallBonus}g</span></span>`;
+    else if (countdown !== null)
+      label = `<span class="call__long">Wave ${nextNumber} marches in ${countdown}s<span class="call__stack">Pause to hold it, or start it now</span></span><span class="call__short">Wave ${nextNumber} in ${countdown}s</span>`;
     else label = `Start wave ${nextNumber}`;
     this.startWaveLabel.innerHTML = label;
   }
@@ -874,24 +1067,31 @@ export class Hud {
     this.abilityButtons.clear();
     for (const kind of game.loadout.abilities) {
       const spec = game.abilitySpec(kind);
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'ability';
-      button.title = spec.description;
-      button.setAttribute('aria-pressed', 'false');
-      button.innerHTML = `<span class="ability__fill"></span><kbd>${ABILITY_KEYS[kind]}</kbd><span class="ability__name">${icon(kind)}<span class="ability__label">${spec.name}</span></span><span class="ability__time"></span>`;
-      button.addEventListener('click', () => this.actions.selectAbility(kind));
-      this.abilityBar.appendChild(button);
-      this.abilityButtons.set(kind, {
-        button,
-        fill: button.querySelector('.ability__fill')!,
-        time: button.querySelector('.ability__time')!,
-        charge: NaN,
-        seconds: NaN,
-        ready: null,
-        pressed: null,
-      });
+      this.addAbilityButton(kind, ABILITY_KEYS[kind], kind, spec.name, spec.description, () => this.actions.selectAbility(kind));
     }
+    const mark = this.addAbilityButton('mark', MARK_KEY, 'mark', MARK_NAME, `${MARK_DESCRIPTION} Recovers in ${game.markCooldown} seconds.`, () => this.actions.selectMark());
+    mark.classList.add('ability--mark');
+  }
+
+  private addAbilityButton(slot: AbilitySlot, key: string, glyph: IconName, name: string, description: string, onClick: () => void): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ability';
+    button.title = description;
+    button.setAttribute('aria-pressed', 'false');
+    button.innerHTML = `<span class="ability__fill"></span><kbd>${key}</kbd><span class="ability__name">${icon(glyph)}<span class="ability__label">${name}</span></span><span class="ability__time"></span>`;
+    button.addEventListener('click', onClick);
+    this.abilityBar.appendChild(button);
+    this.abilityButtons.set(slot, {
+      button,
+      fill: button.querySelector('.ability__fill')!,
+      time: button.querySelector('.ability__time')!,
+      charge: NaN,
+      status: '',
+      ready: null,
+      pressed: null,
+    });
+    return button;
   }
 
   private updateArmory(game: Game, state: HudState): void {
@@ -928,31 +1128,34 @@ export class Hud {
   }
 
   private updateAbilities(game: Game, state: HudState): void {
-    for (const [kind, ability] of this.abilityButtons) {
-      const left = game.abilityCooldowns[kind];
-      const ready = game.abilityReady(kind);
+    for (const [slot, ability] of this.abilityButtons) {
+      const mark = slot === 'mark';
+      const left = mark ? game.markCooldownLeft : game.abilityCooldowns[slot];
+      const ready = mark ? game.markReady : game.abilityReady(slot);
+      const cooldown = mark ? game.markCooldown : game.abilitySpec(slot).cooldown;
       if (ready !== ability.ready) {
         if (ability.ready === false && ready) this.restartAnimation(ability.button, 'just-ready');
         ability.ready = ready;
         ability.button.disabled = !ready;
         ability.button.classList.toggle('is-ready', ready);
       }
-      const pressed = state.abilityKind === kind;
+      const pressed = mark ? state.marking : state.abilityKind === slot;
       if (pressed !== ability.pressed) {
         ability.pressed = pressed;
         ability.button.setAttribute('aria-pressed', String(pressed));
       }
-      const charge = ready ? 1000 : Math.floor((1 - left / game.abilitySpec(kind).cooldown) * 1000);
+      const charge = ready ? 1000 : Math.floor((1 - left / cooldown) * 1000);
       if (charge !== ability.charge) {
         ability.charge = charge;
         const value = String(charge / 1000);
         ability.fill.style.transform = `scaleX(${value})`;
         ability.button.style.setProperty('--charge', value);
       }
-      const seconds = ready ? -1 : Math.ceil(left);
-      if (seconds !== ability.seconds) {
-        ability.seconds = seconds;
-        ability.time.textContent = ready ? 'Ready' : `${seconds}s`;
+      const seconds = Math.ceil(left);
+      const status = ready ? (pressed ? (isTouchUi() ? 'Choosing' : 'Esc to cancel') : 'Ready') : seconds > 0 ? `${seconds}s` : '';
+      if (status !== ability.status) {
+        ability.status = status;
+        ability.time.textContent = status;
       }
     }
   }
@@ -1000,7 +1203,7 @@ export class Hud {
   }
 
   private updateActionBar(game: Game, state: HudState): void {
-    const kind = state.buildKind ?? state.abilityKind;
+    const kind = state.buildKind ?? state.abilityKind ?? (state.marking ? 'mark' : null);
     const cost = state.buildKind ? game.costOf(state.buildKind) : NaN;
     if (kind === this.actionKind && Object.is(cost, this.actionCost)) return;
     this.actionKind = kind;
@@ -1014,6 +1217,8 @@ export class Hud {
     } else if (state.abilityKind) {
       const spec = game.abilitySpec(state.abilityKind);
       this.setHtml('action-info', this.actionInfo, renderActionInfo(state.abilityKind, spec.name, spec.description));
+    } else if (state.marking) {
+      this.setHtml('action-info', this.actionInfo, renderActionInfo('mark', MARK_NAME, MARK_DESCRIPTION));
     }
   }
 
@@ -1038,11 +1243,20 @@ export class Hud {
     this.actions.sell();
   }
 
+  private pressMeantForOldLayout(e: MouseEvent): boolean {
+    const press = this.press;
+    if (e.detail === 0 || !press) return false;
+    if (press.at < this.inspectorChangedAt) return true;
+    const release = this.releaseBeforePress;
+    if (!release || this.inspectorChangedAt < release.at) return false;
+    return press.at - release.at < DOUBLE_PRESS_MS && Math.hypot(press.x - release.x, press.y - release.y) < DOUBLE_PRESS_PX;
+  }
+
   private onInspectorClick(e: MouseEvent): void {
     const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
     if (!target || (target as HTMLButtonElement).disabled) return;
     const keepsPlace = target.dataset.action === 'close' || target.classList.contains('target-cycle');
-    if (performance.now() - this.inspectorChangedAt < LAYOUT_SETTLE_MS && !keepsPlace) return;
+    if (!keepsPlace && this.pressMeantForOldLayout(e)) return;
     switch (target.dataset.action) {
       case 'upgrade':
         this.actions.upgrade(Number(target.dataset.branch));
@@ -1101,30 +1315,53 @@ function renderActionInfo(iconName: IconName, name: string, description: string,
   return `${icon(iconName, 'action-bar__icon')}<span class="action-bar__name">${name}${price}</span><span class="action-bar__desc">${description}</span>`;
 }
 
-function renderReward(reward: Reward, i: number, closed: boolean, taken: boolean): string {
+function renderRewardBody(reward: Reward, preview: string[]): string {
   const info = describeReward(reward);
+  const lines = preview.length ? `<span class="reward__preview">${preview.map((line) => `<span>${line}</span>`).join('')}</span>` : '';
+  return `${icon(rewardIcon(reward), 'reward__glyph')}
+    <span class="reward__head"><span class="reward__name">${info.name}</span> <span class="reward__kind">${rewardKind(reward)}</span></span>
+    <span class="reward__desc">${emphasize(info.description)}</span>
+    ${lines}`;
+}
+
+function renderReward(reward: Reward, i: number, closed: boolean, taken: boolean, preview: string[]): string {
   const state = taken ? ' is-chosen' : closed ? ' is-passed' : '';
   const marker = taken ? '<span class="reward__mark">Taken</span>' : closed ? '' : `<kbd>${i + 1}</kbd>`;
   return `<button type="button" class="reward reward--${reward.type}${state}" data-reward="${i}"${closed ? ' aria-disabled="true"' : ''}>
-    ${icon(rewardIcon(reward), 'reward__glyph')}
-    <span class="reward__name">${info.name}</span>
-    <span class="reward__kind">${rewardKind(reward)}</span>
-    <span class="reward__desc">${emphasize(info.description)}</span>
+    ${renderRewardBody(reward, closed ? [] : preview)}
     ${marker}
   </button>`;
 }
 
-function renderWare(item: ShopItem, i: number, run: RunState): string {
-  const info = describeReward(item.reward);
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.readOnly = true;
+    area.className = 'visually-hidden';
+    document.body.append(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    area.remove();
+    return copied;
+  }
+}
+
+function renderWare(item: ShopItem, i: number, run: RunState, preview: string[]): string {
   const affordable = canBuy(run, i);
   const short = item.price - run.crowns;
   const state = item.sold ? 'is-sold' : affordable ? '' : 'is-short';
   const note = item.sold ? 'Bought' : affordable ? 'Buy' : `Need ${short} more`;
   return `<button type="button" class="reward ware reward--${item.reward.type} ${state}" data-shop="${i}"${affordable ? '' : ' aria-disabled="true"'}>
-    ${icon(rewardIcon(item.reward), 'reward__glyph')}
-    <span class="reward__name">${info.name}</span>
-    <span class="reward__kind">${rewardKind(item.reward)}</span>
-    <span class="reward__desc">${emphasize(info.description)}</span>
+    ${renderRewardBody(item.reward, preview)}
     <span class="ware__deal"><span class="ware__price">${icon('crown', 'ware__icon')}${item.price}<span class="visually-hidden"> ${item.price === 1 ? 'Crown' : 'Crowns'},</span></span><span class="ware__note">${note}</span></span>
   </button>`;
 }
@@ -1199,6 +1436,25 @@ function describeSavedRun(run: RunState): string {
   return `Your run is at ${battle} with ${countLives(run.lives)}${purse}. Continuing restarts that battle from its first wave.`;
 }
 
+function describeLinkedRun(linked: number, daily: number): string {
+  const words = `<span class="seed__words">${seedName(linked)}</span>`;
+  if (linked === daily) return `Today’s muster: ${words}. The same five battles for everyone today.`;
+  return `A shared run: ${words}. The same five battles and the same rewards on offer as whoever sent it.`;
+}
+
+function describeSavedRunBriefly(run: RunState): string {
+  return `Your saved run: battle ${run.battle + 1} of ${run.battles.length}, ${countLives(run.lives)} left.`;
+}
+
+function nextMusterTime(now = new Date()): string {
+  const reset = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  return reset.toLocaleTimeString([], reset.getMinutes() ? { hour: 'numeric', minute: '2-digit' } : { hour: 'numeric' });
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 function savedRewardNext(run: RunState): string {
   if (!run.freeTaken) return 'Continue to choose your reward and visit the market.';
   if (run.crowns) return `Continue to spend your ${countCrowns(run.crowns)} and march on.`;
@@ -1212,8 +1468,69 @@ function freshEnemies(game: Game, index: number): EnemyKind[] {
   return [...new Set(wave.map((g) => g.enemy))].filter((k) => !seen.has(k) && ENEMY_NOTES[k]);
 }
 
-function renderNewEnemyNotes(game: Game): string {
-  return freshEnemies(game, game.wavesStarted).map((k) => `<p>${token(k)}<span><strong>New: ${ENEMIES[k].name}.</strong> ${ENEMY_NOTES[k]}</span></p>`).join('');
+function describeLosses(game: Game): string {
+  const worst = (Object.entries(game.stats.leaksByKind) as [EnemyKind, number][]).sort((a, b) => b[1] - a[1])[0];
+  if (!worst) return '';
+  const [kind, lives] = worst;
+  const line = `${countLives(lives)} lost to ${plural(ENEMIES[kind].name)}`;
+  const arrows = game.stats.arrowArmorByKind[kind];
+  const absorbed = arrows?.raw ? Math.round((100 * arrows.absorbed) / arrows.raw) : 0;
+  return ENEMIES[kind].armor >= PLATE_ARMOR && absorbed >= 10 ? `${line}; their plate stopped ${absorbed}% of your arrow damage.` : `${line}.`;
+}
+
+function gateNames(game: Game): string[] {
+  const starts = game.routes.map((r) => r.start);
+  if (starts.length < 2) return starts.map(() => '');
+  const spreadX = Math.max(...starts.map((p) => p.x)) - Math.min(...starts.map((p) => p.x));
+  const spreadZ = Math.max(...starts.map((p) => p.z)) - Math.min(...starts.map((p) => p.z));
+  const byZ = spreadZ >= spreadX;
+  const order = starts.map((p, i) => ({ i, v: byZ ? p.z : p.x })).sort((a, b) => a.v - b.v);
+  const words = byZ ? ['North', 'Middle', 'South'] : ['West', 'Middle', 'East'];
+  const names: string[] = [];
+  order.forEach(({ i }, rank) => (names[i] = `${rank === 0 ? words[0] : rank === order.length - 1 ? words[2] : words[1]} gate`));
+  return names;
+}
+
+function seconds(n: number): string {
+  return `${Number.isInteger(n) ? n : n.toFixed(1)}s`;
+}
+
+function renderTiming(game: Game, wave: WaveGroup[]): string {
+  const names = gateNames(game);
+  const byGate = new Map<string, string[]>();
+  for (const g of [...wave].sort((a, b) => (a.startAt ?? 0) - (b.startAt ?? 0))) {
+    const gate = g.route === undefined ? (names.length > 1 ? 'Both gates' : '') : names[g.route];
+    const name = g.count === 1 ? ENEMIES[g.enemy].name : plural(ENEMIES[g.enemy].name);
+    const when = [g.startAt ? `after ${seconds(g.startAt)}` : '', g.count > 1 ? `one every ${seconds(g.interval)}` : ''].filter(Boolean).join(', ');
+    const parts = byGate.get(gate) ?? [];
+    parts.push(`<span class="herald__group">${g.count} ${name}${when ? `, ${when}` : ''}</span>`);
+    byGate.set(gate, parts);
+  }
+  return [...byGate]
+    .map(([gate, parts]) => `<p>${gate ? `<strong>${gate}</strong> ` : ''}${parts.join('; ')}</p>`)
+    .join('');
+}
+
+function renderHerald(game: Game): string {
+  const active = new Set(game.activeWaves);
+  const seen = new Set<EnemyKind>();
+  const rows = game.waves.map((wave, i) => {
+    const number = i + 1;
+    const kinds = summarizeWave(wave.map((g) => ({ kind: g.enemy, count: g.count })));
+    const fresh = new Set(i === 0 ? [] : kinds.filter(({ kind }) => !seen.has(kind)).map(({ kind }) => kind));
+    for (const { kind } of kinds) seen.add(kind);
+    const state = number <= game.wavesStarted ? (active.has(number) ? 'active' : 'done') : number === game.wavesStarted + 1 ? 'next' : 'ahead';
+    const marks = kinds
+      .map(
+        ({ kind, count }) =>
+          `<span class="herald__mark" title="${count} ${count === 1 ? ENEMIES[kind].name : plural(ENEMIES[kind].name)}">${token(kind)}${count}<span class="visually-hidden"> ${count === 1 ? ENEMIES[kind].name : plural(ENEMIES[kind].name)}</span>${fresh.has(kind) ? '<em class="herald__new">new</em>' : ''}</span>`,
+      )
+      .join('');
+    const status = state === 'active' ? '<span class="visually-hidden">, on the road</span>' : state === 'done' ? '<span class="visually-hidden">, beaten</span>' : '';
+    const timing = state === 'next' ? `<div class="herald__timing">${renderTiming(game, wave)}</div>` : '';
+    return `<li class="herald__wave is-${state}"><span class="herald__number">${number}${status}</span><span class="herald__marks">${marks}</span>${timing}</li>`;
+  });
+  return rows.join('');
 }
 
 function renderInspector(game: Game, tower: Tower): string {
@@ -1230,7 +1547,7 @@ function renderInspector(game: Game, tower: Tower): string {
       const cost = game.upgradeCostOf(tower.kind, tier);
       const next = game.statsFor(tower.kind, tier.stats);
       return `<button type="button" class="upgrade" data-action="upgrade" data-branch="${b}" data-cost="${cost}">
-        <span class="upgrade__name">${name}</span><span class="upgrade__cost">${cost}g</span>
+        <span class="upgrade__name">${name}</span><span class="upgrade__cost">${cost}g<kbd>${UPGRADE_KEYS[b]}</kbd></span>
         <span class="upgrade__desc">${tier.description}</span>
         <span class="upgrade__delta">${describeChange(tower.stats, next)}</span>
         <span class="upgrade__short">${briefChange(tower.stats, next)}</span>
@@ -1295,7 +1612,7 @@ function statLine(stats: TowerStats): string {
     if (stats.income) parts.push(`${stats.income}g a wave`);
     return joinUnbroken(parts);
   }
-  parts.push(`${stats.damage} dmg`, `${(1 / stats.cooldown).toFixed(1)}/s`, `${stats.range.toFixed(1)} range`);
+  parts.push(`${stats.damage} dmg`, `${(1 / stats.cooldown).toFixed(1)} shots/s`, `${stats.range.toFixed(1)} range`);
   if (stats.splashRadius) parts.push(`${stats.splashRadius.toFixed(1)} blast`);
   if (stats.slow) parts.push(`slows ${Math.round((1 - stats.slow.factor) * 100)}%`);
   parts.push(stats.groundOnly ? 'ground only' : 'hits flyers');
@@ -1314,7 +1631,7 @@ function briefChange(from: TowerStats, to: TowerStats): string {
   }
   if (Math.abs(to.damage - from.damage) > 1) parts.push(`${signed(to.damage - from.damage)} dmg`);
   const rate = 1 / to.cooldown - 1 / from.cooldown;
-  if (Math.abs(rate) > 0.05) parts.push(`${signed(rate, 1)}/s`);
+  if (Math.abs(rate) > 0.05) parts.push(`${signed(rate, 1)} shots/s`);
   if (to.slow && from.slow && to.slow.factor !== from.slow.factor) parts.push(`${signed(Math.round((from.slow.factor - to.slow.factor) * 100))}% slow`);
   if ((to.splashRadius ?? 0) !== (from.splashRadius ?? 0)) parts.push(from.splashRadius ? 'wider blast' : 'adds blast');
   if (to.range !== from.range) parts.push(`${signed(to.range - from.range, 1)} range`);
@@ -1351,7 +1668,7 @@ function describeChange(from: TowerStats, to: TowerStats): string {
   if (to.range !== from.range) parts.push(`Range ${from.range.toFixed(1)} to ${to.range.toFixed(1)}`);
   const rateFrom = 1 / from.cooldown;
   const rateTo = 1 / to.cooldown;
-  if (Math.abs(rateTo - rateFrom) > 0.05) parts.push(`Fire rate ${rateFrom.toFixed(1)} to ${rateTo.toFixed(1)}/s`);
+  if (Math.abs(rateTo - rateFrom) > 0.05) parts.push(`${rateFrom.toFixed(1)} to ${rateTo.toFixed(1)} shots/s`);
   if ((to.splashRadius ?? 0) !== (from.splashRadius ?? 0)) {
     parts.push(from.splashRadius ? `Blast ${from.splashRadius.toFixed(1)} to ${to.splashRadius!.toFixed(1)}` : `Adds a ${to.splashRadius!.toFixed(1)} blast`);
   }

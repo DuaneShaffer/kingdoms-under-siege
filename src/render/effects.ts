@@ -25,6 +25,8 @@ const FLOAT_MERGE_DISTANCE = 0.9;
 const FIREWORK_COLORS = [0xe2b33c, 0xf4efe2, 0x6f8fe0] as const;
 const PARTICLE_DENSITY = isTouchDevice() ? 0.6 : 1;
 
+export type FloatVariant = 'gold' | 'loss' | 'glance';
+
 const particles = (count: number) => (count > 0 ? Math.max(1, Math.round(count * PARTICLE_DENSITY)) : 0);
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
@@ -233,7 +235,7 @@ interface FloatLabel {
   wz: number;
   age: number;
   value: number;
-  variant: 'gold' | 'loss';
+  variant: FloatVariant;
 }
 
 export class Effects {
@@ -522,7 +524,7 @@ export class Effects {
     this.burst(x, 1.2, z, 0xa9a49a, 20, 2);
   }
 
-  floatText(x: number, y: number, z: number, text: string, variant: 'gold' | 'loss'): void {
+  floatText(x: number, y: number, z: number, text: string, variant: FloatVariant): void {
     const value = Number(text.replace(/[^0-9]/g, ''));
     if (variant === 'gold') {
       const near = this.mergeableGold(x, z);

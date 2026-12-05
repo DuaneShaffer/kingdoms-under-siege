@@ -19,10 +19,11 @@ export type Sound =
   | 'victory'
   | 'defeat'
   | 'clink'
-  | 'thud';
+  | 'thud'
+  | 'mark';
 
 const MIN_GAP: Partial<Record<Sound, number>> = { arrow: 0.05, hit: 0.04, kill: 0.05, frost: 0.06, coin: 0.06, boom: 0.08, shell: 0.08, heal: 0.2, clink: 0.06 };
-const NO_JITTER: ReadonlySet<Sound> = new Set<Sound>(['upgrade', 'sell', 'cleared', 'victory', 'defeat', 'horn', 'coin']);
+const NO_JITTER: ReadonlySet<Sound> = new Set<Sound>(['mark', 'upgrade', 'sell', 'cleared', 'victory', 'defeat', 'horn', 'coin']);
 const DETUNE_RANGE = 0.06;
 const STORAGE_KEY = 'kus.audio';
 
@@ -193,6 +194,11 @@ const RECIPES: Record<Sound, (a: Audio, t: number) => void> = {
   clink: (a, t) => {
     a.tone('square', 2600, 2300, t, 0.04, 0.025);
     a.hiss('bandpass', 5200, t, 0.035, 0.05, 6);
+  },
+  mark: (a, t) => {
+    a.tone('triangle', 988, 988, t, 0.16, 0.09);
+    a.tone('triangle', 1480, 1480, t + 0.07, 0.32, 0.08);
+    a.tone('sine', 2960, 2900, t + 0.07, 0.25, 0.02);
   },
   thud: (a, t) => {
     for (let i = 0; i < 5; i++) a.hiss('bandpass', 900 - i * 60, t + i * 0.035 + Math.random() * 0.02, 0.05, 0.12, 3);

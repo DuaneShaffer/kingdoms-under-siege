@@ -61,18 +61,20 @@
       <div class="sidebar">
         <section class="council panel" aria-labelledby="wave-heading">
           <h2 id="wave-heading">The first wave gathers</h2>
+          <ol id="herald" class="herald" aria-label="Every wave in this battle"></ol>
           <div id="wave-call" class="call">
             <ul id="wave-preview" class="muster"></ul>
-            <div id="wave-notes" class="wave-notes"></div>
             <button id="start-wave" class="button button--primary" type="button">
               <span id="start-wave-label">Start wave 1</span><kbd>Space</kbd>
             </button>
+            <div id="wave-notes" class="wave-notes"></div>
           </div>
           <div class="tempo">
             <button id="pause" class="button button--quiet" type="button" aria-pressed="false">
               <span id="pause-label">Pause</span><kbd>P</kbd>
             </button>
             <div class="speed" role="group" aria-label="Game speed">
+              <button type="button" data-speed="0.5" aria-pressed="false" aria-label="Half speed">½×</button>
               <button type="button" data-speed="1" aria-pressed="true">1×</button>
               <button type="button" data-speed="2" aria-pressed="false">2×</button>
               <button type="button" data-speed="3" aria-pressed="false">3×</button>
@@ -113,7 +115,15 @@
 
       <div id="ending" class="ending" hidden>
         <div id="ending-card" class="ending__card panel" role="dialog" aria-modal="true" aria-labelledby="ending-title" aria-describedby="ending-detail">
-          <h2 id="ending-title"></h2>
+          <div class="ending__head">
+            <h2 id="ending-title"></h2>
+            <p class="seed">
+              <span id="seed-label" class="seed__label">Seed</span>
+              <span id="seed-words" class="seed__words"></span>
+              <button id="copy-summary" class="link-button seed__copy" type="button">Copy summary</button>
+            </p>
+          </div>
+          <p id="summary-fallback" class="seed__fallback" tabindex="-1" hidden></p>
           <p id="ending-detail" class="ending__detail"></p>
           <div id="ending-earnings" class="earnings" hidden></div>
           <section id="ending-free" class="stall" aria-labelledby="free-heading" hidden>
@@ -131,7 +141,7 @@
             <div id="ending-shop" class="rewards shop"></div>
             <p id="market-receipt" class="stall__receipt" hidden></p>
             <div class="stall__foot">
-              <p class="stall__hint">Buy as many as you can afford; unspent Crowns carry over. Restocking replaces every ware and costs 1 more each time.</p>
+              <p class="stall__hint">Unspent Crowns carry over. Restocking replaces every ware and costs 1 more each time.</p>
               <button id="restock" class="restock" type="button"></button>
             </div>
           </section>
@@ -166,6 +176,9 @@
                 <span class="setting__name">Screen shake</span><span class="setting__state" aria-hidden="true">On</span>
               </button>
               <p id="menu-shake-note" class="setting__note" hidden>Off while your device is set to reduce motion.</p>
+              <button id="menu-autostart" class="setting" type="button" aria-pressed="false">
+                <span class="setting__name">Auto-start waves</span><span class="setting__state" aria-hidden="true">Off</span>
+              </button>
               <div id="menu-graphics" class="setting setting--choice" role="radiogroup" aria-labelledby="menu-graphics-name">
                 <span id="menu-graphics-name" class="setting__name">Graphics</span>
                 <span class="choice">
@@ -187,13 +200,16 @@
               <div><dt>Pinch</dt><dd>Zoom</dd></div>
               <div><dt>Tap a tower below, then the field twice</dt><dd>Build</dd></div>
               <div><dt>Tap a tower</dt><dd>Upgrade, aim or sell</dd></div>
+              <div><dt>Tap Mark, then an enemy</dt><dd>Every tower in reach shoots it first</dd></div>
               <div><dt>Cancel</dt><dd>Stop building or aiming</dd></div>
             </dl>
             <dl class="menu__keys menu__keys--mouse">
               <div><dt>1–4</dt><dd>Pick a tower</dd></div>
               <div><dt>Q / E</dt><dd>Volley / Winter's Breath</dd></div>
+              <div><dt>R</dt><dd>King’s Mark: towers shoot that enemy first</dd></div>
+              <div><dt>Z / X</dt><dd>Upgrade the selected tower</dd></div>
               <div><dt>Space</dt><dd>Start or call the next wave</dd></div>
-              <div><dt>P / F</dt><dd>Pause / change speed</dd></div>
+              <div><dt>P / F</dt><dd>Pause / change speed (½× to 3×)</dd></div>
               <div><dt>Shift-click</dt><dd>Keep placing towers</dd></div>
               <div><dt>Right-drag, WASD</dt><dd>Look around</dd></div>
             </dl>
@@ -213,10 +229,16 @@
           <p class="levels__lede">Hold the road through five battles. Lives you lose stay lost for the rest of the run. After each win, take a reward for free and spend the Crowns you earned at the market.</p>
           <div id="run-summary" class="run-summary"></div>
           <div class="title__actions">
+            <button id="start-linked" class="button button--primary" type="button" hidden></button>
             <button id="continue-run" class="button button--primary" type="button">Continue run</button>
             <button id="new-run" class="button button--quiet" type="button">Start a new run</button>
           </div>
+          <div id="daily" class="daily">
+            <button id="daily-muster" class="link-button daily__start" type="button"></button>
+            <p id="muster-note" class="daily__note"></p>
+          </div>
           <p id="records" class="records"></p>
+          <p id="title-status" class="visually-hidden" role="status" aria-live="polite"></p>
           <details id="title-settings" class="report title__settings">
             <summary>Settings</summary>
           </details>

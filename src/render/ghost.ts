@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TowerKind } from '../data/types';
+import type { Route } from '../sim/route';
 import { createTowerModel, disposeMaterials } from './models';
 import * as C from './palette';
 
@@ -7,6 +8,14 @@ type AreaStyle = 'plain' | 'ability';
 
 const RETICLE_SPIN = 0.5;
 const TICK_LENGTH = 0.35;
+const SURVEY_STEP = 0.1;
+const SURVEY_LIFT = 0.06;
+const SHARED_ROAD_DISTANCE = 0.3;
+
+export interface Survey {
+  routes: readonly Route[];
+  roadWidth: number;
+}
 
 export class PlacementGhost {
   private readonly root = new THREE.Group();
@@ -21,8 +30,18 @@ export class PlacementGhost {
   private readonly footprint: THREE.Mesh;
   private readonly footprintMaterial: THREE.MeshBasicMaterial;
   private readonly modelMaterials: THREE.MeshStandardMaterial[] = [];
+  private readonly surveyMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private surveyKey = '';
+  private surveyed = 0;
 
   constructor(scene: THREE.Scene) {
+    this.surveyMesh = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial({ color: C.OR, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 }),
+    );
+    this.surveyMesh.renderOrder = 1;
+    this.surveyMesh.visible = false;
+    scene.add(this.surveyMesh);
     this.rangeFillMaterial = new THREE.MeshBasicMaterial({ color: C.VALID, transparent: true, opacity: 0.2, depthWrite: false });
     this.rangeFill = new THREE.Mesh(new THREE.CircleGeometry(1, 64), this.rangeFillMaterial);
     this.rangeEdgeMaterial = new THREE.MeshBasicMaterial({ color: C.VALID, transparent: true, opacity: 0.95, depthWrite: false });
@@ -46,7 +65,17 @@ export class PlacementGhost {
     scene.add(this.root);
   }
 
-  show(kind: TowerKind, x: number, z: number, valid: boolean, range: number): void {
+  show(kind: TowerKind, x: number, z: number, valid: boolean, range: number, survey: Survey | null = null): number | null {
+    this.showModel(kind, x, z, valid, range);
+    if (!survey) {
+      this.surveyMesh.visible = false;
+      return null;
+    }
+    this.survey(survey, x, z, range);
+    return this.surveyed;
+  }
+
+  private showModel(kind: TowerKind, x: number, z: number, valid: boolean, range: number): void {
     if (kind !== this.kind) this.setKind(kind);
     this.setStyle('plain', range);
     this.root.visible = true;
@@ -60,6 +89,7 @@ export class PlacementGhost {
 
   showArea(x: number, z: number, radius: number, color: number, style: AreaStyle = 'plain'): void {
     this.kind = null;
+    this.surveyMesh.visible = false;
     if (this.model) this.model.visible = false;
     this.footprint.visible = false;
     this.root.visible = true;
@@ -71,6 +101,43 @@ export class PlacementGhost {
 
   hide(): void {
     this.root.visible = false;
+    this.surveyMesh.visible = false;
+    this.surveyKey = '';
+  }
+
+  private survey({ routes, roadWidth }: Survey, x: number, z: number, range: number): void {
+    this.surveyMesh.visible = true;
+    const key = `${x}:${z}:${range}:${routes.length}`;
+    if (key === this.surveyKey) return;
+    this.surveyKey = key;
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const half = roadWidth / 2;
+    let covered = 0;
+    routes.forEach((route, r) => {
+      let open = false;
+      for (let d = 0; d <= route.length; d += SURVEY_STEP) {
+        const p = route.pointAt(d);
+        const inside = Math.hypot(p.x - x, p.z - z) <= range && !routes.slice(0, r).some((earlier) => earlier.distanceTo(p) < SHARED_ROAD_DISTANCE);
+        if (!inside) {
+          open = false;
+          continue;
+        }
+        if (open) covered += SURVEY_STEP;
+        const left = route.offsetPointAt(d, -half);
+        const right = route.offsetPointAt(d, half);
+        const base = positions.length / 3;
+        positions.push(left.x, SURVEY_LIFT, left.z, right.x, SURVEY_LIFT, right.z);
+        if (open) indices.push(base - 2, base - 1, base, base - 1, base + 1, base);
+        open = true;
+      }
+    });
+    this.surveyed = Math.round(covered * 2) / 2;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+    this.surveyMesh.geometry.dispose();
+    this.surveyMesh.geometry = geometry;
   }
 
   private setStyle(style: AreaStyle, radius: number): void {

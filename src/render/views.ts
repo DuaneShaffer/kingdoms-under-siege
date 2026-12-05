@@ -96,6 +96,7 @@ interface TowerView {
   charge: THREE.Object3D | null;
   boostRing: THREE.Mesh | null;
   aura: AuraPulse | null;
+  top: number;
 }
 
 interface RetiringView {
@@ -138,6 +139,15 @@ const WHITE = new THREE.Color(0xffffff);
 const SELECTED_LIFT = 0x2a2418;
 const CREAM = 0xfff3d0;
 const VOLLEY_COLOR = 0xff7a45;
+const MARK_TINT = new THREE.Color(C.OR);
+const MARK_PX = 28;
+const MARK_LIFT = 0.16;
+const MARK_POP = 0.28;
+const PIP_CAPACITY = 64;
+const PIP_LIFT = 0.28;
+const PIP_HEIGHT = 0.32;
+const PIP_MIN_PX = 11;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const DEATH_DURATION = 0.85;
 const LEAK_DURATION = 0.3;
@@ -165,6 +175,7 @@ const boostGeometry = mergeGeometries(
 ).rotateX(-Math.PI / 2);
 const scratch = new THREE.Vector3();
 const moteMatrix = new THREE.Matrix4();
+const IDENTITY_QUATERNION = new THREE.Quaternion();
 const moteRotation = new THREE.Quaternion();
 const moteScale = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
@@ -175,6 +186,7 @@ export class EntityViews {
   private readonly pickHits: THREE.Intersection[] = [];
   onTrail: ((kind: ProjectileKind, x: number, y: number, z: number) => void) | null = null;
   private readonly scene: THREE.Scene;
+  private readonly camera: THREE.Camera;
   private game: Game;
   private readonly enemies = new Map<number, EnemyView>();
   private readonly towers = new Map<number, TowerView>();
@@ -192,12 +204,17 @@ export class EntityViews {
   private readonly volleys: VolleyMarkers;
   private readonly boostMaterial = new THREE.MeshBasicMaterial({ color: C.OR, transparent: true, depthWrite: false });
   private readonly motes: THREE.InstancedMesh;
+  private readonly mark: MarkBadge;
+  private readonly pips: THREE.InstancedMesh;
+  private markAim: number | null = null;
+  private markShown = false;
   private targeted: TargetArea | null = null;
   private lifted: TowerModel | null = null;
   private time = 0;
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, game: Game) {
     this.scene = scene;
+    this.camera = camera;
     this.game = game;
     this.overlays = new EnemyOverlays(scene, camera);
     this.gates = new GateMarkers(scene);
@@ -207,7 +224,12 @@ export class EntityViews {
     this.motes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.motes.frustumCulled = false;
     this.motes.count = 0;
-    scene.add(this.selection.root, this.hover.root, this.motes);
+    this.mark = new MarkBadge(scene);
+    this.pips = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.1, 0).scale(1, 1.6, 1), new THREE.MeshBasicMaterial({ color: C.OR }), PIP_CAPACITY);
+    this.pips.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.pips.frustumCulled = false;
+    this.pips.count = 0;
+    scene.add(this.selection.root, this.hover.root, this.motes, this.pips);
   }
 
   reset(game: Game): void {
@@ -227,6 +249,8 @@ export class EntityViews {
     this.lifted = null;
     for (const id of [...this.projectiles.keys()]) this.removeProjectile(id);
     this.targeted = null;
+    this.markAim = null;
+    this.mark.hide();
     this.game = game;
     this.gates.setRoutes(game);
   }
@@ -270,6 +294,10 @@ export class EntityViews {
     this.targeted = area;
   }
 
+  setMarkAim(enemyId: number | null): void {
+    this.markAim = enemyId;
+  }
+
   pickTower(raycaster: THREE.Raycaster): number | null {
     this.pickRoots.length = 0;
     this.pickIds.clear();
@@ -292,7 +320,10 @@ export class EntityViews {
     this.time += realDt;
     this.overlays.begin();
     const aftermathDt = this.game.phase === 'lost' ? realDt : simDt;
+    this.markShown = false;
     this.syncEnemies(simDt, aftermathDt);
+    if (!this.markShown) this.mark.hide();
+    this.mark.animate(realDt, this.camera);
     this.overlays.end();
     this.animateDying(aftermathDt);
     this.animateLeaking(aftermathDt);
@@ -306,6 +337,7 @@ export class EntityViews {
     const hovered = hoverTowerId === null || hoverTowerId === selectedTowerId ? undefined : this.game.findTower(hoverTowerId);
     this.hover.show(hovered ?? null);
     this.setLift(selectedTowerId === null ? null : (this.towers.get(selectedTowerId)?.model ?? null));
+    this.updatePips(selectedTowerId);
 
     const next = this.game.nextWave;
     this.gates.update(this.time, next ? this.game.routesUsedBy(next) : [], this.game.canStartWave, this.game.phase === 'planning');
@@ -424,6 +456,7 @@ export class EntityViews {
       }
       if (view.heal > 0) m.emissive.lerp(HEAL_GLOW, 0.45 * view.heal);
       if (aimed) m.emissive.lerp(AIM_TINT, 0.25);
+      if (enemy.id === this.markAim) m.emissive.lerp(MARK_TINT, 0.4);
       if (flash > 0) m.emissive.lerp(WHITE, 0.75 * flash);
     });
   }
@@ -437,9 +470,14 @@ export class EntityViews {
     view.lastFraction = fraction;
 
     const { root, body, height } = view.model;
+    const top = root.scale.y * (body.position.y + height) + BAR_GAP;
     if (fraction < 0.999) {
-      scratch.set(enemy.x, root.scale.y * (body.position.y + height) + BAR_GAP, enemy.z);
+      scratch.set(enemy.x, top, enemy.z);
       this.overlays.bar(scratch, view.barWidth, fraction, view.chip, enemy.spec.armor);
+    }
+    if (enemy.id === this.game.markedId && !this.game.over) {
+      this.mark.place(enemy.id, enemy.x, enemy.z, top + MARK_LIFT, enemy.spec.radius);
+      this.markShown = true;
     }
     if (slow > 0) {
       const radius = enemy.spec.radius * 1.7 * (0.75 + 0.25 * slow);
@@ -551,6 +589,7 @@ export class EntityViews {
   private addTower(tower: Tower, key: string, spawn: Spawn['kind']): TowerView {
     const model = createTowerModel(tower.kind, tower.branch, tower.tier);
     model.root.position.set(tower.x, 0, tower.z);
+    const top = new THREE.Box3().setFromObject(model.root).max.y;
     if (model.turret) model.turret.rotation.y = tower.aimHeading;
     this.scene.add(model.root);
     const view: TowerView = {
@@ -566,6 +605,7 @@ export class EntityViews {
       charge: bannerCharge(model.cloth),
       boostRing: null,
       aura: tower.kind === 'banner' && tower.stats.aura ? this.createAura() : null,
+      top,
     };
     this.towers.set(tower.id, view);
     return view;
@@ -686,6 +726,34 @@ export class EntityViews {
     if (!view.boostRing) return;
     view.boostRing.visible = boosted;
     view.boostRing.rotation.y = this.time * 0.4;
+  }
+
+  private updatePips(selectedTowerId: number | null): void {
+    let count = 0;
+    if (!this.game.over) {
+      const pixelsPerUnitAtOne = (window.innerHeight * this.camera.projectionMatrix.elements[5]) / 2;
+      for (const tower of this.game.towers) {
+        if (count >= PIP_CAPACITY) break;
+        const view = this.towers.get(tower.id);
+        if (!view || tower.id === selectedTowerId || !this.canAffordUpgrade(tower)) continue;
+        scratch.set(tower.x, view.top, tower.z);
+        const shownPx = (PIP_HEIGHT * pixelsPerUnitAtOne) / Math.max(0.001, scratch.distanceTo(this.camera.position));
+        const grow = Math.max(1, PIP_MIN_PX / shownPx);
+        scratch.y += (PIP_LIFT + PIP_HEIGHT / 2) * grow;
+        moteMatrix.compose(scratch, IDENTITY_QUATERNION, moteScale.setScalar(grow));
+        this.pips.setMatrixAt(count++, moteMatrix);
+      }
+    }
+    this.pips.count = count;
+    this.pips.instanceMatrix.needsUpdate = true;
+  }
+
+  private canAffordUpgrade(tower: Tower): boolean {
+    for (const branch of [0, 1]) {
+      const tier = this.game.nextUpgrade(tower, branch);
+      if (tier && this.game.gold >= this.game.upgradeCostOf(tower.kind, tier)) return true;
+    }
+    return false;
   }
 
   private updateMotes(): void {
@@ -1041,6 +1109,67 @@ class HoverMarker {
     this.root.position.x = tower.x;
     this.root.position.z = tower.z;
     this.edge.setRange(tower.stats.range);
+  }
+}
+
+function markTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 104;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(5.5, 5.5);
+  ctx.translate(-2.55, -0.36);
+  const shield = new Path2D('M4 2h16v9.5c0 5-3.4 8.6-8 10.5-4.6-1.9-8-5.5-8-10.5z');
+  ctx.fillStyle = '#e2b33c';
+  ctx.fill(shield);
+  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = '#151e38';
+  ctx.stroke(shield);
+  ctx.fillStyle = '#151e38';
+  ctx.fill(new Path2D('M7.9 7.6l2.1 2 2-3 2 3 2.1-2-.9 5.6H8.8z'));
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+class MarkBadge {
+  private readonly badge: THREE.Sprite;
+  private readonly ring: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private enemyId: number | null = null;
+  private age = 0;
+
+  constructor(scene: THREE.Scene) {
+    this.badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: markTexture(), sizeAttenuation: false, depthTest: false, depthWrite: false, toneMapped: false, fog: false }));
+    this.badge.center.set(0.5, 0);
+    this.badge.renderOrder = 14;
+    this.ring = flatMesh(new THREE.RingGeometry(0.84, 1, 48), C.OR, 0.9);
+    Object.assign(this.ring.material, { polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
+    this.hide();
+    scene.add(this.badge, this.ring);
+  }
+
+  place(enemyId: number, x: number, z: number, y: number, radius: number): void {
+    if (enemyId !== this.enemyId) {
+      this.enemyId = enemyId;
+      this.age = reducedMotion.matches ? MARK_POP : 0;
+    }
+    this.badge.visible = this.ring.visible = true;
+    this.badge.position.set(x, y, z);
+    this.ring.position.set(x, 0.05, z);
+    this.ring.scale.setScalar(radius * 2.3);
+  }
+
+  animate(dt: number, camera: THREE.Camera): void {
+    if (!this.badge.visible) return;
+    this.age += dt;
+    const pop = easeOutBack(clamp01(this.age / MARK_POP), 2);
+    const height = ((2 * MARK_PX) / (window.innerHeight * camera.projectionMatrix.elements[5])) * pop;
+    this.badge.scale.set(height * 0.8, height, 1);
+  }
+
+  hide(): void {
+    this.enemyId = null;
+    this.badge.visible = this.ring.visible = false;
   }
 }
 

@@ -38,6 +38,7 @@ const GLYPHS = {
     '<g transform="rotate(40 12 12)"><path d="M5 2.5h10.5L19 4.5v3.5h-3.5l-1-1.5H5z"/><path d="M10.6 6.5h2.8V22.5h-2.8z"/></g>',
   rotate:
     '<path fill-rule="evenodd" d="M4.5 10a1.5 1.5 0 0 1 1.5-1.5h12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 16zM6.5 10.5v5h11v-5z"/><path d="M3.5 7.2A9 9 0 0 1 15 3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M14.2 1l4 2.6-4.1 2.3z"/>',
+  mark: '<path fill-rule="evenodd" d="M4 2h16v9.5c0 5-3.4 8.6-8 10.5-4.6-1.9-8-5.5-8-10.5zM6.2 4.2v7.3c0 3.7 2.3 6.5 5.8 8.1 3.5-1.6 5.8-4.4 5.8-8.1V4.2z"/><path d="M7.9 7.6l2.1 2 2-3 2 3 2.1-2-.9 5.6H8.8z"/>',
   hourglass: '<path d="M4 1.8h16v2.4H4zM4 19.8h16v2.4H4z"/><path d="M6.4 4.2h11.2L12.6 11.6h-1.2zM11.4 12.4h1.2l5 7.4H6.4z"/>',
   pause: '<path d="M6 4h4.2v16H6zM13.8 4H18v16h-4.2z"/>',
   play: '<path d="M7 3.5 20 12 7 20.5z"/>',

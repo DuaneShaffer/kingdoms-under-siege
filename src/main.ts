@@ -9,15 +9,19 @@ import './styles.css';
 import * as THREE from 'three';
 import { Audio } from './audio';
 import { ABILITY_ORDER } from './data/abilities';
+import { ENEMIES, PLATE_ARMOR } from './data/enemies';
 import { LEVELS } from './data/levels';
 import { TOWER_ORDER, TOWERS } from './data/towers';
 import type { AbilityKind, EnemyKind, TargetMode, TowerKind } from './data/types';
 import { buy, canBuy, canReroll, describeReward, finishBattle, isRunOver, levelFor, loadoutFor, marchOn, newRun, reroll, rerollCost, RUN_LIVES, type RunState, takeFree } from './run';
 import { RunStore } from './runStore';
+import { runSummary } from './runSummary';
+import { dailySeed, randomSeed, seedFromQuery } from './seedWords';
 import type { GameEvent } from './sim/entities';
 import { Game, PLACEMENT_MESSAGES } from './sim/game';
 import { CameraRig, CLICK_SLOP, isTyping, TOUCH_SLOP } from './render/cameraRig';
 import { Effects } from './render/effects';
+import { FlightPath } from './render/flyover';
 import { PlacementGhost } from './render/ghost';
 import { buildPrewarm } from './render/prewarm';
 import {
@@ -40,7 +44,7 @@ import { EntityViews, FLY_HEIGHT } from './render/views';
 import { buildWorld, disposeWorld } from './render/world';
 import * as C from './render/palette';
 import { createDebugPanel } from './ui/debug';
-import { ABILITY_KEYS, Hud, type HudState } from './ui/hud';
+import { ABILITY_KEYS, Hud, type HudState, MARK_KEY, MARK_NAME, SPEEDS, UPGRADE_KEYS } from './ui/hud';
 
 const ENEMY_DEBRIS: Record<EnemyKind, number> = {
   goblin: 0x8fbf4a,
@@ -50,11 +54,9 @@ const ENEMY_DEBRIS: Record<EnemyKind, number> = {
   harpy: 0x8c5a7a,
   knight: 0xc3cad3,
 };
-const SPEEDS = [1, 2, 3];
 const REWARD_KEY_DELAY_MS = 600;
 const RESTOCK_SETTLE_MS = 450;
 const REVEAL_MARGIN_PX = 24;
-const ARMOR_SPARK_THRESHOLD = 3;
 const MAX_LEAK_TRAUMA = 0.5;
 const MAX_FRAME_DT = 0.1;
 const HALF_WIDTH = Math.max(...LEVELS.map((l) => l.halfWidth));
@@ -63,10 +65,29 @@ const PICK_DISTANCE = 0.6;
 const TOUCH_PICK_DISTANCE = 1;
 const TOUCH_CONFIRM_DISTANCE = 0.6;
 const LONG_PRESS_MS = 550;
+const MARK_PICK_PX = 36;
+const TOUCH_MARK_PICK_PX = 52;
+const AUTO_START_DELAY = 4;
+const MAX_GLANCE_FLOATS = 4;
+const ARMOR_LESSON_KEY = 'kus.lesson.armor';
+const MAX_SHOWN_SEED_CHARS = 40;
+const AUTO_START_STORAGE_KEY = 'kus-autostart';
+const LEAK_HAPTIC_MS = 25;
+const BUILD_HAPTIC_MS = 12;
 const GRAPHICS_STORAGE_KEY = 'kus-graphics';
 const QUALITY_STORAGE_KEY = 'kus.quality.v1';
 const GRAPHICS_MODES: readonly GraphicsMode[] = ['auto', 'high', 'low'];
 const FIRST_FRAME_HOLD_MS = 2000;
+const FINALE_SECONDS = 1.2;
+const FINALE_TIME_SCALE = 0.3;
+const FINALE_ZOOM = 0.85;
+const FINALE_LEAN = 0.5;
+const FINALE_LEAN_MAX_DISTANCE = 8;
+const HIT_STOP_SECONDS = 0.04;
+const HIT_STOP_GAP_SECONDS = 0.5;
+const HEAVY_SHELL = { branch: 0, tier: 2 };
+const LANDING_TOLERANCE = 1e-3;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const WARM_UP_TIMEOUT_MS = 4000;
 
 const sceneHost = document.getElementById('scene')!;
@@ -85,8 +106,16 @@ const views = new EntityViews(stage.scene, stage.camera, game);
 const effects = new Effects(stage.scene, stage.camera, floatLayer);
 const ghost = new PlacementGhost(stage.scene);
 
-type Preferences = 'muted' | 'shake' | 'graphics' | 'graphicsLowered';
-const battleDefaults = (): Omit<HudState, Preferences> => ({ buildKind: null, abilityKind: null, selectedTowerId: null, paused: false, speed: 1 });
+type Preferences = 'muted' | 'shake' | 'graphics' | 'graphicsLowered' | 'autoStart';
+const battleDefaults = (): Omit<HudState, Preferences> => ({
+  buildKind: null,
+  abilityKind: null,
+  marking: false,
+  selectedTowerId: null,
+  paused: false,
+  speed: 1,
+  autoStartLeft: null,
+});
 const SHAKE_STORAGE_KEY = 'kus-shake';
 const state: HudState = {
   ...battleDefaults(),
@@ -94,6 +123,7 @@ const state: HudState = {
   shake: localStorage.getItem(SHAKE_STORAGE_KEY) !== 'off',
   graphics: readGraphicsMode(),
   graphicsLowered: false,
+  autoStart: localStorage.getItem(AUTO_START_STORAGE_KEY) === 'on',
 };
 rig.shakeEnabled = state.shake;
 const vsync = new VsyncEstimate();
@@ -123,6 +153,18 @@ let pointer: { x: number; y: number } | null = null;
 let pickDirty = false;
 let hoverTowerId: number | null = null;
 let frameCount = 0;
+let glanceFloats = 0;
+let surveyedPaces: number | null = null;
+let armorTaught = localStorage.getItem(ARMOR_LESSON_KEY) !== null;
+let linkedSeed = seedFromQuery(location.search);
+let unknownSeed = linkedSeed === null ? new URLSearchParams(location.search).get('seed')?.trim().slice(0, MAX_SHOWN_SEED_CHARS) || null : null;
+if (unknownSeed !== null) stripSeedParam();
+let flightSkipPointer: number | null = null;
+let lastKill: { x: number; z: number } | null = null;
+let finaleLeft = 0;
+let hitStopLeft = 0;
+let sinceHitStop = HIT_STOP_GAP_SECONDS;
+const heavyLandings: { x: number; z: number }[] = [];
 const muzzle = new THREE.Vector3();
 const projected = new THREE.Vector3();
 
@@ -134,6 +176,7 @@ function panAt(x: number, z: number): number {
 const hud = new Hud({
   selectBuild: (kind) => toggleBuild(kind),
   selectAbility: (kind) => selectAbility(kind),
+  selectMark: () => selectMark(),
   startWave: () => startWave(),
   togglePause: () => (state.paused = !state.paused),
   setSpeed: (speed) => (state.speed = speed),
@@ -143,8 +186,11 @@ const hud = new Hud({
   deselect: () => (state.selectedTowerId = null),
   toggleSound: () => (state.muted = audio.toggleMute()),
   toggleShake: () => toggleShake(),
+  toggleAutoStart: () => toggleAutoStart(),
   setGraphics: (mode) => setGraphics(mode),
   newRun: () => beginRun(),
+  dailyMuster: () => beginRun(dailySeed()),
+  startLinked: () => startLinkedRun(),
   continueRun: () => continueRun(),
   takeFree: (index) => takeFreeReward(index),
   buy: (index) => buyItem(index),
@@ -157,7 +203,7 @@ const hud = new Hud({
   cancel: () => cancel(),
 });
 
-function loadBattle(current: RunState): void {
+function loadBattle(current: RunState, firstVisit = false): void {
   const level = levelFor(current);
   game = new Game(level, loadoutFor(current));
   swapWorld();
@@ -167,13 +213,16 @@ function loadBattle(current: RunState): void {
   effects.clear();
   ghost.hide();
   rig.reset();
+  if (firstVisit) rig.flyOver(new FlightPath(game.routes));
   Object.assign(state, battleDefaults());
   pausedForMenu = false;
   castleShake = 0;
   pendingEnding = null;
+  finaleLeft = hitStopLeft = 0;
   castleFall = 0;
   castleTime = 0;
   hoverTowerId = null;
+  glanceFloats = 0;
   hud.setFallen(false);
   hud.setCursorHint(null);
   showTouchHint(null);
@@ -192,14 +241,34 @@ function swapWorld(): void {
   disposeWorld(old);
 }
 
-function beginRun(): void {
+function beginRun(seed = randomSeed()): void {
   if (run) store.end({ ...run, status: 'lost' });
-  run = newRun(Math.floor(Math.random() * 2 ** 31));
+  forgetLinkedSeed();
+  run = newRun(seed);
   store.save(run);
-  loadBattle(run);
+  loadBattle(run, true);
+}
+
+function startLinkedRun(): void {
+  if (linkedSeed === null) return;
+  beginRun(linkedSeed);
+}
+
+function forgetLinkedSeed(): void {
+  unknownSeed = null;
+  if (linkedSeed === null) return;
+  linkedSeed = null;
+  stripSeedParam();
+}
+
+function stripSeedParam(): void {
+  const url = new URL(location.href);
+  url.searchParams.delete('seed');
+  history.replaceState(history.state, '', url);
 }
 
 function continueRun(): void {
+  forgetLinkedSeed();
   run = store.load();
   if (!run) return beginRun();
   loadBattle(run);
@@ -273,7 +342,7 @@ function march(): void {
   }
   run = next;
   store.save(run);
-  loadBattle(run);
+  loadBattle(run, true);
 }
 
 function countCrowns(n: number): string {
@@ -286,9 +355,14 @@ function abandonRun(): void {
   showTitle();
 }
 
+function disarm(): void {
+  state.buildKind = state.abilityKind = null;
+  state.marking = false;
+}
+
 function showTitle(): void {
   if (run && isRunOver(run)) run = null;
-  state.buildKind = state.abilityKind = null;
+  disarm();
   state.selectedTowerId = null;
   state.paused = true;
   pausedForMenu = false;
@@ -296,7 +370,7 @@ function showTitle(): void {
   hud.hideEnding();
   const saved = store.load();
   prepareTitleScene(saved);
-  hud.showTitle(saved, store.records);
+  hud.showTitle(saved, store.records, { daily: dailySeed(), linked: linkedSeed, unknown: unknownSeed });
 }
 
 function prepareTitleScene(saved: RunState | null): void {
@@ -324,11 +398,12 @@ function prepareTitleScene(saved: RunState | null): void {
 
 function showEnding(current: RunState): void {
   rewardKeysArmedAt = performance.now() + REWARD_KEY_DELAY_MS;
-  hud.showEnding(game, current);
+  hud.showEnding(game, current, runSummary(current, { stats: game.stats, wave: game.wavesStarted }), current.seed === dailySeed());
 }
 
 function endBattle(won: boolean): void {
-  state.buildKind = state.abilityKind = null;
+  disarm();
+  state.autoStartLeft = null;
   state.selectedTowerId = null;
   if (!run) return;
   run = finishBattle(run, won, game.lives, game.stats.earlyCalls);
@@ -350,7 +425,7 @@ function resumeFromMenu(): void {
 
 function openMenu(): void {
   if (game.over || !run) return;
-  state.buildKind = state.abilityKind = null;
+  disarm();
   pauseForMenu();
   hud.showMenu(game, run);
 }
@@ -364,6 +439,12 @@ function toggleShake(): void {
   state.shake = !state.shake;
   rig.shakeEnabled = state.shake;
   localStorage.setItem(SHAKE_STORAGE_KEY, state.shake ? 'on' : 'off');
+}
+
+function toggleAutoStart(): void {
+  state.autoStart = !state.autoStart;
+  localStorage.setItem(AUTO_START_STORAGE_KEY, state.autoStart ? 'on' : 'off');
+  if (!state.autoStart) state.autoStartLeft = null;
 }
 
 function readGraphicsMode(): GraphicsMode {
@@ -412,6 +493,7 @@ function feedGovernor(interval: number, previousWorkMs: number, k: number, now: 
 
 function toggleBuild(kind: TowerKind): void {
   state.abilityKind = null;
+  state.marking = false;
   if (state.buildKind === kind) {
     state.buildKind = null;
     return;
@@ -433,6 +515,7 @@ function selectAbility(kind: AbilityKind): void {
     return;
   }
   state.buildKind = null;
+  state.marking = false;
   if (kind === 'freeze') {
     state.abilityKind = null;
     if (!game.enemies.length) {
@@ -446,8 +529,87 @@ function selectAbility(kind: AbilityKind): void {
   state.selectedTowerId = null;
 }
 
+function selectMark(): void {
+  if (game.over) return;
+  const hovered = !usingTouch && pointer ? enemyAt(pointer.x, pointer.y, MARK_PICK_PX) : null;
+  if (state.marking) {
+    state.marking = false;
+    if (hovered !== null) game.markEnemy(hovered);
+    return;
+  }
+  if (!game.markReady) {
+    audio.play('deny');
+    hud.toast(`The ${MARK_NAME} is ready again in ${Math.ceil(game.markCooldownLeft)}s.`, 'warning');
+    return;
+  }
+  if (!game.enemies.some((e) => game.canMark(e.id))) {
+    const onlyMarked = game.enemies.some((e) => e.alive && e.id === game.markedId);
+    hud.toast(onlyMarked ? 'The only enemy on the field already bears the Mark.' : 'There is no enemy on the field to mark.', 'warning');
+    return;
+  }
+  if (hovered !== null && game.markEnemy(hovered)) return;
+  state.buildKind = state.abilityKind = null;
+  state.selectedTowerId = null;
+  state.marking = true;
+}
+
+function markAt(clientX: number, clientY: number, maxPx: number): void {
+  const id = enemyAt(clientX, clientY, maxPx);
+  if (id === null) {
+    hud.toast(`${usingTouch ? 'Tap' : 'Click'} an enemy to mark it.`);
+    return;
+  }
+  if (id === game.markedId) {
+    hud.toast('That enemy already bears the Mark.');
+    return;
+  }
+  if (game.markEnemy(id)) state.marking = false;
+}
+
+function enemyAt(clientX: number, clientY: number, maxPx: number): number | null {
+  const view = canvas.getBoundingClientRect();
+  let best: number | null = null;
+  let bestDistance = maxPx;
+  for (const enemy of game.enemies) {
+    if (!enemy.alive) continue;
+    projected.set(enemy.x, enemy.spec.flying ? FLY_HEIGHT : enemy.spec.radius * 1.2, enemy.z).project(stage.camera);
+    const x = view.left + ((projected.x + 1) / 2) * view.width;
+    const y = view.top + ((1 - projected.y) / 2) * view.height;
+    const d = Math.hypot(x - clientX, y - clientY);
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = enemy.id;
+    }
+  }
+  return best;
+}
+
 function startWave(): void {
+  state.autoStartLeft = null;
   if (!game.startWave() && !game.over) hud.toast('That was the last wave.', 'warning');
+}
+
+function upgradeByKey(branch: number): void {
+  const tower = state.selectedTowerId === null ? undefined : game.findTower(state.selectedTowerId);
+  if (!tower) {
+    hud.toast(`Select a tower, then press ${UPGRADE_KEYS.join(' or ')} to upgrade it.`);
+    return;
+  }
+  const open = [0, 1].filter((b) => game.nextUpgrade(tower, b) !== null);
+  if (!open.length) {
+    hud.toast('This tower has reached its final rank.');
+    return;
+  }
+  if (tower.branch !== null && branch !== tower.branch) {
+    const branches = TOWERS[tower.kind].branches;
+    hud.toast(`${branches[branch].name} is closed on this tower. ${UPGRADE_KEYS[tower.branch]} upgrades its ${branches[tower.branch].name}.`);
+    return;
+  }
+  upgradeSelected(open.includes(branch) ? branch : open[0]);
+}
+
+function haptic(ms: number): void {
+  if (usingTouch) navigator.vibrate?.(ms);
 }
 
 function upgradeSelected(branch: number): void {
@@ -465,13 +627,18 @@ function sellSelected(): void {
 }
 
 function cancel(): void {
-  if (state.abilityKind) state.abilityKind = null;
+  if (state.marking) state.marking = false;
+  else if (state.abilityKind) state.abilityKind = null;
   else if (state.buildKind) state.buildKind = null;
   else state.selectedTowerId = null;
 }
 
 function onLeftClick(clientX: number, clientY: number, keepBuilding: boolean): void {
   if (game.over) return;
+  if (state.marking) {
+    markAt(clientX, clientY, MARK_PICK_PX);
+    return;
+  }
   const ground = rig.groundPointAt(clientX, clientY);
   if (state.abilityKind) {
     if (ground) fireAbility(state.abilityKind, ground.x, ground.z);
@@ -486,6 +653,10 @@ function onLeftClick(clientX: number, clientY: number, keepBuilding: boolean): v
 
 function onTap(clientX: number, clientY: number, keepBuilding: boolean): void {
   if (game.over) return;
+  if (state.marking) {
+    markAt(clientX, clientY, TOUCH_MARK_PICK_PX);
+    return;
+  }
   const ground = rig.groundPointAt(clientX, clientY);
   const armed = state.abilityKind ?? state.buildKind;
   if (!armed) {
@@ -522,6 +693,7 @@ function placeTower(kind: TowerKind, x: number, z: number, keepBuilding: boolean
     hud.toast(PLACEMENT_MESSAGES[result], 'warning');
     return false;
   }
+  haptic(BUILD_HAPTIC_MS);
   if (!keepBuilding || game.gold < game.costOf(kind)) {
     state.buildKind = null;
     state.selectedTowerId = result.id;
@@ -564,7 +736,7 @@ function showTouchHint(text: string | null): void {
 function armLongPress(): void {
   window.clearTimeout(longPressTimer);
   longPressTimer = window.setTimeout(() => {
-    if (!pointerDown?.touch || rig.touchGesture || !(state.buildKind || state.abilityKind)) return;
+    if (!pointerDown?.touch || rig.touchGesture || !(state.buildKind || state.abilityKind || state.marking)) return;
     pointerDown.longPressed = true;
     cancel();
     navigator.vibrate?.(20);
@@ -579,6 +751,20 @@ function releasePress(): void {
 const canvas = stage.renderer.domElement;
 rig.onRightClick = cancel;
 document.addEventListener('pointerdown', (e) => setInputMode(e.pointerType === 'touch'), true);
+window.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!rig.flying || hud.titleOpen) return;
+    rig.skipFlight();
+    if (e.target === canvas) flightSkipPointer = e.pointerId;
+  },
+  true,
+);
+for (const type of ['pointerup', 'pointercancel'] as const) {
+  window.addEventListener(type, (e) => {
+    if (e.pointerId === flightSkipPointer) flightSkipPointer = null;
+  });
+}
 document.addEventListener(
   'pointermove',
   (e) => {
@@ -600,7 +786,7 @@ canvas.addEventListener('pointerleave', (e) => {
 });
 views.onTrail = (kind, x, y, z) => effects.puff(x, y, z, kind === 'shell' ? 'shell' : 'frost');
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.pointerId === flightSkipPointer) return;
   const touch = e.pointerType === 'touch';
   if (touch && !e.isPrimary) return releasePress();
   pointerDown = { id: e.pointerId, x: e.clientX, y: e.clientY, touch, longPressed: false };
@@ -639,7 +825,11 @@ document.addEventListener('mousedown', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (warming || isTyping(e) || e.repeat) return;
+  if (warming || isTyping(e) || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (rig.flying && !hud.titleOpen) {
+    rig.skipFlight();
+    return;
+  }
   if (e.code === 'KeyM') {
     state.muted = audio.toggleMute();
     return;
@@ -664,6 +854,10 @@ window.addEventListener('keydown', (e) => {
     toggleBuild(tower);
   } else if (ability) {
     selectAbility(ability);
+  } else if (e.code === `Key${MARK_KEY}`) {
+    selectMark();
+  } else if (UPGRADE_KEYS.some((k) => e.code === `Key${k}`)) {
+    upgradeByKey(UPGRADE_KEYS.findIndex((k) => e.code === `Key${k}`));
   } else if (e.code === 'Space') {
     e.preventDefault();
     startWave();
@@ -683,7 +877,7 @@ function onEscape(): void {
   if (hud.menuOpen) {
     closeMenu();
   } else if (!game.over) {
-    if (state.buildKind || state.abilityKind || state.selectedTowerId !== null) cancel();
+    if (state.buildKind || state.abilityKind || state.marking || state.selectedTowerId !== null) cancel();
     else openMenu();
   }
 }
@@ -704,13 +898,20 @@ function handleEvent(event: GameEvent): void {
     case 'waveCleared':
       audio.play('cleared');
       hud.banner(`Wave ${event.wave} beaten`, `+${event.bonus} gold`, 'clear');
+      if (state.autoStart && game.phase === 'planning' && game.canStartWave) state.autoStartLeft = AUTO_START_DELAY;
+      break;
+    case 'marked':
+      hud.markUsed();
+      audio.play('mark', panAt(event.x, event.z));
+      effects.shockwave(event.x, event.z, 1, C.OR, 0.5);
       break;
     case 'enemyHit': {
       views.flashEnemy(event.enemyId);
       const height = views.enemyHeight(event.enemyId);
       const pan = panAt(event.x, event.z);
+      if (event.glanced && event.projectile === 'arrow') noteGlance(event.enemyId, event.x, height, event.z);
       const physical = event.projectile === 'arrow' || event.projectile === 'volley';
-      if (physical && (game.findEnemy(event.enemyId)?.spec.armor ?? 0) >= ARMOR_SPARK_THRESHOLD) {
+      if (physical && (game.findEnemy(event.enemyId)?.spec.armor ?? 0) >= PLATE_ARMOR) {
         effects.sparks(event.x, height, event.z, 0xfff1c4, 3);
         audio.play('clink', pan);
         break;
@@ -722,6 +923,7 @@ function handleEvent(event: GameEvent): void {
     }
     case 'enemyKilled': {
       const { flying } = event;
+      lastKill = { x: event.x, z: event.z };
       const small = event.kind === 'goblin' || event.kind === 'wolf';
       views.markKilled(event.enemyId);
       audio.play('kill', panAt(event.x, event.z));
@@ -733,6 +935,7 @@ function handleEvent(event: GameEvent): void {
     case 'enemyLeaked':
       if (!event.livesLost) break;
       audio.play('leak');
+      haptic(LEAK_HAPTIC_MS);
       hud.livesLost();
       hud.damageFlash(event.livesLost);
       rig.addTrauma(Math.min(MAX_LEAK_TRAUMA, 0.25 + 0.08 * event.livesLost));
@@ -746,6 +949,7 @@ function handleEvent(event: GameEvent): void {
       break;
     case 'impact':
       if (event.projectile === 'shell') {
+        if (isHeavyLanding(event.x, event.z)) hitStop();
         audio.play('boom', panAt(event.x, event.z));
         effects.explosion(event.x, event.z, event.radius);
       } else {
@@ -799,11 +1003,9 @@ function handleEvent(event: GameEvent): void {
       effects.burst(event.x, 0.1, event.z, 0x8a7350, 6, 2);
       break;
     case 'victory':
-      audio.play('victory');
       endBattle(true);
-      hud.banner('Victory', game.level.name, 'victory');
-      effects.fireworks(game.castle.x, game.castle.z);
-      rig.focusOn(game.castle.x * 0.6, game.castle.z * 0.6, 0.75);
+      if (lastKill && !reducedMotion.matches) startFinale(lastKill);
+      else celebrate();
       break;
     case 'defeat':
       audio.play('defeat');
@@ -816,7 +1018,85 @@ function handleEvent(event: GameEvent): void {
   }
 }
 
+function celebrate(): void {
+  audio.play('victory');
+  hud.banner('Victory', game.level.name, 'victory');
+  effects.fireworks(game.castle.x, game.castle.z);
+  rig.focusOn(game.castle.x * 0.6, game.castle.z * 0.6, 0.75);
+}
+
+function startFinale(at: { x: number; z: number }): void {
+  finaleLeft = FINALE_SECONDS;
+  if (pendingEnding) pendingEnding.timer += FINALE_SECONDS;
+  const toward = Math.hypot(at.x - game.castle.x, at.z - game.castle.z) > FINALE_LEAN_MAX_DISTANCE ? game.castle : at;
+  const from = rig.focus;
+  rig.focusOn(from.x + (toward.x - from.x) * FINALE_LEAN, from.z + (toward.z - from.z) * FINALE_LEAN, FINALE_ZOOM, 1.6);
+}
+
+function hitStop(): void {
+  if (sinceHitStop < HIT_STOP_GAP_SECONDS) return;
+  hitStopLeft = HIT_STOP_SECONDS;
+  sinceHitStop = 0;
+}
+
+function collectHeavyLandings(): void {
+  heavyLandings.length = 0;
+  if (reducedMotion.matches) return;
+  for (const p of game.projectiles) {
+    if (p.kind !== 'shell') continue;
+    const tower = game.findTower(p.towerId);
+    if (tower?.kind === 'bombard' && tower.branch === HEAVY_SHELL.branch && tower.tier === HEAVY_SHELL.tier) heavyLandings.push({ x: p.toX, z: p.toZ });
+  }
+}
+
+function isHeavyLanding(x: number, z: number): boolean {
+  return heavyLandings.some((p) => Math.abs(p.x - x) < LANDING_TOLERANCE && Math.abs(p.z - z) < LANDING_TOLERANCE);
+}
+
+function presentedScale(dt: number): number {
+  sinceHitStop += dt;
+  if (finaleLeft > 0) {
+    finaleLeft -= dt;
+    if (finaleLeft <= 0) celebrate();
+    return FINALE_TIME_SCALE;
+  }
+  if (hitStopLeft > 0) {
+    hitStopLeft -= dt;
+    return 0;
+  }
+  return 1;
+}
+
+function noteGlance(enemyId: number, x: number, height: number, z: number): void {
+  if (glanceFloats < MAX_GLANCE_FLOATS) {
+    glanceFloats++;
+    effects.floatText(x, height + 0.55, z, 'glanced', 'glance');
+  }
+  if (armorTaught) return;
+  armorTaught = true;
+  localStorage.setItem(ARMOR_LESSON_KEY, 'seen');
+  const bombard = game.loadout.towers.includes('bombard') ? ', or build a Bombard' : '';
+  hud.lesson(game.findEnemy(enemyId)?.kind ?? 'knight', 'Plate turns light arrows.', `Upgrade a Watchtower to Longbow${bombard}.`);
+}
+
+function updateMarking(): void {
+  if (state.marking && (game.over || !game.markReady)) state.marking = false;
+  const aim = state.marking && !usingTouch && pointer ? enemyAt(pointer.x, pointer.y, MARK_PICK_PX) : null;
+  views.setMarkAim(aim);
+  if (!state.marking) return;
+  canvas.style.cursor = 'crosshair';
+  if (usingTouch || !pointer) return hud.setCursorHint(null);
+  const enemy = aim === null ? undefined : game.findEnemy(aim);
+  hud.setCursorHint(enemy ? `Mark this ${ENEMIES[enemy.kind].name}` : 'Click an enemy', pointer.x, pointer.y);
+}
+
+function coverage(paces: number | null): string {
+  if (paces === null) return '';
+  return paces === 0 ? 'reaches no road' : `covers ${paces} ${paces === 1 ? 'pace' : 'paces'} of road`;
+}
+
 function updateGhost(): void {
+  if (!state.marking) views.setMarkAim(null);
   if (touchPreview && touchPreview.kind !== (state.abilityKind ?? state.buildKind)) touchPreview = null;
   const aim = usingTouch ? touchPreview : hover;
   showTouchHint(usingTouch && !game.over ? touchHintText() : null);
@@ -831,28 +1111,36 @@ function updateGhost(): void {
   views.setTargeted(null);
   if (!state.buildKind || !aim) {
     ghost.hide();
+    surveyedPaces = null;
     hud.setCursorHint(null);
     canvas.style.cursor = hoverTowerId !== null ? 'pointer' : '';
+    updateMarking();
     return;
   }
   const p = game.snap(aim.x, aim.z);
   const problem = game.placementProblem(state.buildKind, p.x, p.z);
-  ghost.show(state.buildKind, p.x, p.z, problem === null, game.statsFor(state.buildKind, TOWERS[state.buildKind].stats).range);
+  const spec = TOWERS[state.buildKind];
+  const survey = spec.projectile ? { routes: game.routes, roadWidth: game.level.roadWidth } : null;
+  surveyedPaces = ghost.show(state.buildKind, p.x, p.z, problem === null, game.statsFor(state.buildKind, spec.stats).range, survey);
+  const cost = `${game.costOf(state.buildKind)}g`;
   if (usingTouch) hud.setCursorHint(null);
-  else hud.setCursorHint(problem ? PLACEMENT_MESSAGES[problem] : `${game.costOf(state.buildKind)}g`, pointer?.x ?? 0, pointer?.y ?? 0, problem !== null);
+  else hud.setCursorHint(problem ? PLACEMENT_MESSAGES[problem] : [cost, coverage(surveyedPaces)].filter(Boolean).join(' · '), pointer?.x ?? 0, pointer?.y ?? 0, problem !== null);
   canvas.style.cursor = problem === null ? 'pointer' : 'not-allowed';
 }
 
 function touchHintText(): string | null {
+  if (state.marking) return 'Tap an enemy to mark it';
   if (state.abilityKind) return touchPreview ? 'Tap inside the circle to fire' : 'Tap the field to aim';
   if (!state.buildKind) return null;
   if (!touchPreview) return 'Tap the field to place it';
   const problem = game.placementProblem(state.buildKind, touchPreview.x, touchPreview.z);
-  return problem ? PLACEMENT_MESSAGES[problem] : 'Tap again to build here';
+  if (problem) return PLACEMENT_MESSAGES[problem];
+  const covers = coverage(surveyedPaces);
+  return covers ? `${covers[0].toUpperCase()}${covers.slice(1)}. Tap again to build.` : 'Tap again to build here';
 }
 
 function updateHover(): void {
-  if (state.buildKind || state.abilityKind || !pointer || game.over) {
+  if (state.buildKind || state.abilityKind || state.marking || !pointer || game.over) {
     hoverTowerId = null;
     return;
   }
@@ -887,6 +1175,16 @@ function updateCastle(dt: number): void {
   effects.smoke(game.castle.x + spot[0], spot[1], game.castle.z + spot[2]);
 }
 
+function updateAutoStart(dt: number): void {
+  if (state.autoStartLeft === null) return;
+  if (state.paused || !state.autoStart || game.phase !== 'planning' || !game.canStartWave) {
+    state.autoStartLeft = null;
+    return;
+  }
+  state.autoStartLeft -= dt;
+  if (state.autoStartLeft <= 0) startWave();
+}
+
 function updatePendingEnding(dt: number): void {
   if (!pendingEnding) return;
   pendingEnding.timer -= dt;
@@ -906,7 +1204,6 @@ function frame(now: number): void {
   const interval = lastFrameAt < 0 ? 0 : now - lastFrameAt;
   const dt = Math.min(interval / 1000, MAX_FRAME_DT);
   lastFrameAt = now;
-  elapsed += dt;
   frameCount++;
   if (hud.titleOpen) drawTitle(dt);
   else drawBattle(dt);
@@ -915,6 +1212,7 @@ function frame(now: number): void {
 }
 
 function drawTitle(dt: number): void {
+  elapsed += dt;
   world.update(elapsed, dt);
   rig.drift(dt);
   stage.followView(rig.zoomDistance);
@@ -923,9 +1221,13 @@ function drawTitle(dt: number): void {
 }
 
 function drawBattle(dt: number): void {
-  world.update(elapsed, dt);
-  const simDt = state.paused ? 0 : dt * state.speed;
+  const worldDt = dt * presentedScale(dt);
+  elapsed += worldDt;
+  world.update(elapsed, worldDt);
+  const simDt = state.paused ? 0 : worldDt * state.speed;
+  if (simDt > 0) collectHeavyLandings();
   game.update(simDt);
+  lastKill = null;
   for (const event of game.drainEvents()) handleEvent(event);
   if (state.selectedTowerId !== null && !game.findTower(state.selectedTowerId)) state.selectedTowerId = null;
 
@@ -933,9 +1235,10 @@ function drawBattle(dt: number): void {
   stage.followView(rig.zoomDistance);
   updateHover();
   views.sync(game.phase === 'lost' ? 0 : simDt, dt, state.selectedTowerId, hoverTowerId);
-  effects.update(game.over ? dt : simDt, dt);
-  updateCastle(state.paused ? 0 : dt);
+  effects.update(game.over ? worldDt : simDt, dt);
+  updateCastle(state.paused ? 0 : worldDt);
   updatePendingEnding(dt);
+  updateAutoStart(dt);
   updateGhost();
   hud.update(game, state);
   revealSelectedTower();

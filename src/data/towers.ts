@@ -106,3 +106,10 @@ export const TOWERS: Record<TowerKind, TowerSpec> = {
 export const TOWER_ORDER: TowerKind[] = ['watchtower', 'bombard', 'frost', 'banner'];
 
 export const SELL_REFUND_RATE = 0.7;
+
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+
+export function rankName(kind: TowerKind, branch: number | null, tier: number): string {
+  const spec = TOWERS[kind];
+  return branch === null || tier === 0 ? spec.name : `${spec.branches[branch].name} ${ROMAN[tier] ?? tier}`;
+}

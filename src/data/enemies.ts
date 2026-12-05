@@ -21,9 +21,10 @@ export const ENEMIES: Record<EnemyKind, EnemySpec> = {
 
 export const ENEMY_NOTES: Partial<Record<EnemyKind, string>> = {
   wolf: 'Fast packs. Splash damage handles them best.',
-  shaman: 'Heals nearby allies. Kill it first.',
+  shaman: 'Heals nearby allies. Mark it and every tower in reach shoots it first.',
   harpy: 'Flies straight for the castle. Bombards cannot hit it.',
   knight: 'Heavy armor shrugs off light arrows.',
 };
 
 export const MIN_DAMAGE_FRACTION = 0.2;
+export const PLATE_ARMOR = 3;

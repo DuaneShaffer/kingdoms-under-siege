@@ -16,7 +16,7 @@ import type {
   UpgradeTier,
   WaveGroup,
 } from '../data/types';
-import type { Buff, DamageSource, Enemy, GameEvent, GameStats, PendingVolley, Projectile, Tower } from './entities';
+import type { ArmorTally, Buff, DamageSource, DamageVia, Enemy, GameEvent, GameStats, MarkClearReason, PendingVolley, Projectile, Tower } from './entities';
 import { abilitySpecFor, applyTowerEffect, discounted, FULL_LOADOUT, kingdomEffectOf, towerEffectFor, type Loadout } from './loadout';
 import { distance, headingOf, seededRandom, toVec2, type Vec2 } from './math';
 import { Route } from './route';
@@ -52,6 +52,8 @@ const HOMING_HIT_DISTANCE = 0.12;
 const FLYER_LANE = 0.6;
 const NO_BUFF: Buff = { damage: 0, rate: 0 };
 const MIN_FLIGHT_TIME = 0.35;
+export const MARK_COOLDOWN = 8;
+export const GLANCE_FRACTION = 1 / 3;
 
 interface ScheduledSpawn {
   time: number;
@@ -83,12 +85,18 @@ export class Game {
   projectiles: Projectile[] = [];
   volleys: PendingVolley[] = [];
   abilityCooldowns = Object.fromEntries(ABILITY_ORDER.map((k) => [k, 0])) as Record<AbilityKind, number>;
+  markedId: number | null = null;
+  markCooldownLeft = 0;
+  readonly markCooldown = MARK_COOLDOWN;
   readonly cheats = { invulnerable: false };
   readonly stats: GameStats = {
     towers: new Map(),
     abilityDamage: 0,
     abilityKills: 0,
     leaksByWave: [],
+    leaksByKind: {},
+    armor: { arrow: emptyTally(), shell: emptyTally(), frost: emptyTally(), volley: emptyTally() },
+    arrowArmorByKind: {},
     goldEarned: 0,
     goldSpent: 0,
     earlyCalls: 0,
@@ -356,6 +364,24 @@ export class Game {
     return true;
   }
 
+  get markReady(): boolean {
+    return !this.over && this.markCooldownLeft <= 0;
+  }
+
+  canMark(enemyId: number): boolean {
+    return this.markReady && enemyId !== this.markedId && !!this.findEnemy(enemyId)?.alive;
+  }
+
+  markEnemy(enemyId: number): boolean {
+    if (!this.canMark(enemyId)) return false;
+    const enemy = this.findEnemy(enemyId)!;
+    if (this.markedId !== null) this.clearMark('replaced');
+    this.markedId = enemyId;
+    this.markCooldownLeft = MARK_COOLDOWN;
+    this.emit({ type: 'marked', enemyId, kind: enemy.kind, x: enemy.x, z: enemy.z });
+    return true;
+  }
+
   findTower(id: number): Tower | undefined {
     return this.towers.find((t) => t.id === id);
   }
@@ -371,6 +397,7 @@ export class Game {
 
   debugWin(): void {
     if (this.over) return;
+    if (this.markedId !== null) this.clearMark('killed');
     this.enemies = [];
     this.schedule = [];
     this.waveRemaining.clear();
@@ -389,10 +416,12 @@ export class Game {
 
   debugResetCooldowns(): void {
     for (const kind of ABILITY_ORDER) this.abilityCooldowns[kind] = 0;
+    if (this.markCooldownLeft > 0) this.tickMark(this.markCooldownLeft);
   }
 
   private step(dt: number): void {
     for (const kind of ABILITY_ORDER) this.abilityCooldowns[kind] = Math.max(0, this.abilityCooldowns[kind] - dt);
+    this.tickMark(dt);
     if (this.phase === 'wave') this.spawnDue(dt);
     for (const enemy of this.enemies) this.moveEnemy(enemy, dt);
     for (const enemy of this.enemies) this.healAround(enemy, dt);
@@ -401,6 +430,18 @@ export class Game {
     this.moveProjectiles(dt);
     this.resolveVolleys(dt);
     this.removeFallen();
+  }
+
+  private tickMark(dt: number): void {
+    if (this.markCooldownLeft <= 0) return;
+    this.markCooldownLeft = Math.max(0, this.markCooldownLeft - dt);
+    if (this.markCooldownLeft === 0) this.emit({ type: 'markReady' });
+  }
+
+  private clearMark(reason: MarkClearReason): void {
+    const enemyId = this.markedId!;
+    this.markedId = null;
+    this.emit({ type: 'markCleared', enemyId, reason });
   }
 
   private spawnDue(dt: number): void {
@@ -458,7 +499,9 @@ export class Game {
     const lost = this.cheats.invulnerable ? 0 : enemy.spec.livesCost;
     this.lives = Math.max(0, this.lives - lost);
     this.stats.leaksByWave[enemy.wave - 1] = (this.stats.leaksByWave[enemy.wave - 1] ?? 0) + lost;
-    this.emit({ type: 'enemyLeaked', livesLost: lost });
+    this.stats.leaksByKind[enemy.kind] = (this.stats.leaksByKind[enemy.kind] ?? 0) + lost;
+    if (enemy.id === this.markedId) this.clearMark('leaked');
+    this.emit({ type: 'enemyLeaked', livesLost: lost, kind: enemy.kind });
     if (this.lives === 0 && this.phase !== 'lost') {
       this.phase = 'lost';
       this.emit({ type: 'defeat' });
@@ -512,14 +555,18 @@ export class Game {
     this.fire(tower, target, projectile);
   }
 
+  private canReach(tower: Tower, enemy: Enemy): boolean {
+    return enemy.alive && !(tower.stats.groundOnly && enemy.spec.flying) && distance(enemy, tower) <= tower.stats.range;
+  }
+
   private pickTarget(tower: Tower): Enemy | undefined {
+    const marked = this.markedId === null ? undefined : this.findEnemy(this.markedId);
+    if (marked && this.canReach(tower, marked)) return marked;
     let best: Enemy | undefined;
     let bestScore = -Infinity;
     for (const enemy of this.enemies) {
-      if (!enemy.alive || (tower.stats.groundOnly && enemy.spec.flying)) continue;
-      const d = distance(enemy, tower);
-      if (d > tower.stats.range) continue;
-      const score = targetScore(tower.targetMode, enemy, d, this.routeFor(enemy).length);
+      if (!this.canReach(tower, enemy)) continue;
+      const score = targetScore(tower.targetMode, enemy, distance(enemy, tower), this.routeFor(enemy).length);
       if (score > bestScore) {
         bestScore = score;
         best = enemy;
@@ -639,15 +686,22 @@ export class Game {
     });
   }
 
-  private damage(enemy: Enemy, raw: number, source: DamageSource | null, via: ProjectileKind | 'volley'): void {
+  private damage(enemy: Enemy, raw: number, source: DamageSource | null, via: DamageVia): void {
     const amount = Math.max(Math.ceil(raw * MIN_DAMAGE_FRACTION), raw - enemy.spec.armor);
+    const absorbed = Math.max(0, raw - amount);
     const dealt = Math.min(amount, enemy.health);
     enemy.health -= amount;
-    if (source) this.credit(source, dealt, enemy.health <= 0);
+    if (source) {
+      this.credit(source, dealt, enemy.health <= 0);
+      tallyArmor(this.stats.armor[via], raw, absorbed, enemy.spec.armor > 0);
+      if (via === 'arrow') tallyArmor((this.stats.arrowArmorByKind[enemy.kind] ??= emptyTally()), raw, absorbed, enemy.spec.armor > 0);
+    }
     const flying = !!enemy.spec.flying;
-    this.emit({ type: 'enemyHit', enemyId: enemy.id, x: enemy.x, z: enemy.z, amount, flying, projectile: via });
+    const glanced = absorbed > 0 && absorbed >= raw * GLANCE_FRACTION;
+    this.emit({ type: 'enemyHit', enemyId: enemy.id, x: enemy.x, z: enemy.z, amount, flying, projectile: via, glanced });
     if (enemy.health <= 0) {
       enemy.alive = false;
+      if (enemy.id === this.markedId) this.clearMark('killed');
       const reward = enemy.spec.reward + this.kingdom.bounty;
       this.earn(reward);
       this.emit({ type: 'enemyKilled', enemyId: enemy.id, kind: enemy.kind, x: enemy.x, z: enemy.z, flying, reward });
@@ -711,6 +765,16 @@ export class Game {
   private emit(event: GameEvent): void {
     this.pendingEvents.push(event);
   }
+}
+
+function emptyTally(): ArmorTally {
+  return { raw: 0, rawIntoArmor: 0, absorbed: 0 };
+}
+
+function tallyArmor(tally: ArmorTally, raw: number, absorbed: number, armored: boolean): void {
+  tally.raw += raw;
+  if (armored) tally.rawIntoArmor += raw;
+  tally.absorbed += absorbed;
 }
 
 function applySlow(enemy: Enemy, slow: Slow): void {

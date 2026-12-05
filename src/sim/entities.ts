@@ -85,24 +85,37 @@ export interface TowerRecord {
   sold: boolean;
 }
 
+export type DamageVia = ProjectileKind | 'volley';
+
+export interface ArmorTally {
+  raw: number;
+  rawIntoArmor: number;
+  absorbed: number;
+}
+
 export interface GameStats {
   towers: Map<number, TowerRecord>;
   abilityDamage: number;
   abilityKills: number;
   leaksByWave: number[];
+  leaksByKind: Partial<Record<EnemyKind, number>>;
+  armor: Record<DamageVia, ArmorTally>;
+  arrowArmorByKind: Partial<Record<EnemyKind, ArmorTally>>;
   goldEarned: number;
   goldSpent: number;
   earlyCalls: number;
 }
+
+export type MarkClearReason = 'killed' | 'leaked' | 'replaced';
 
 export type DamageSource = { tower: number } | { ability: AbilityKind };
 
 export type GameEvent =
   | { type: 'waveStarted'; wave: number; early: boolean; bonus: number }
   | { type: 'waveCleared'; wave: number; bonus: number }
-  | { type: 'enemyHit'; enemyId: number; x: number; z: number; amount: number; flying: boolean; projectile: ProjectileKind | 'volley' }
+  | { type: 'enemyHit'; enemyId: number; x: number; z: number; amount: number; flying: boolean; projectile: DamageVia; glanced: boolean }
   | { type: 'enemyKilled'; enemyId: number; kind: EnemyKind; x: number; z: number; flying: boolean; reward: number }
-  | { type: 'enemyLeaked'; livesLost: number }
+  | { type: 'enemyLeaked'; livesLost: number; kind: EnemyKind }
   | { type: 'enemyHealed'; x: number; z: number; radius: number }
   | { type: 'shotFired'; towerId: number; projectile: ProjectileKind }
   | { type: 'impact'; projectile: ProjectileKind; x: number; z: number; radius: number }
@@ -112,5 +125,8 @@ export type GameEvent =
   | { type: 'income'; x: number; z: number; amount: number }
   | { type: 'abilityUsed'; ability: AbilityKind; x?: number; z?: number }
   | { type: 'volleyLanded'; x: number; z: number; radius: number }
+  | { type: 'marked'; enemyId: number; kind: EnemyKind; x: number; z: number }
+  | { type: 'markCleared'; enemyId: number; reason: MarkClearReason }
+  | { type: 'markReady' }
   | { type: 'victory' }
   | { type: 'defeat' };

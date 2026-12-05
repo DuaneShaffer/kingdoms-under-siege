@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { FlightPath } from './flyover';
 
 const YAW = 0.32;
 const PITCH = 0.98;
@@ -11,12 +12,19 @@ const INPUT_SMOOTHING_RATE = 10;
 const DRIFT_SMOOTHING_RATE = 1.5;
 const TRAUMA_DECAY = 1.4;
 const SHAKE_STRENGTH = 0.9;
+const FLIGHT_SMOOTHING_RATE = 5;
+const FLIGHT_ZOOM = 0.62;
+const FLIGHT_HOLD = 0.35;
+const SETTLE_RATE = 2.2;
+const SKIP_SETTLE_RATE = 4;
 
 const FORWARD = new THREE.Vector3(-Math.sin(YAW), 0, -Math.cos(YAW));
 const RIGHT = new THREE.Vector3(Math.cos(YAW), 0, -Math.sin(YAW));
 const VIEW_OFFSET = new THREE.Vector3(Math.sin(YAW) * Math.cos(PITCH), Math.sin(PITCH), Math.cos(YAW) * Math.cos(PITCH));
 const FIT_MARGIN = 3;
 const PORTRAIT_FIT_MARGIN = -0.5;
+const DESKTOP_FIT_MARGIN = 2;
+const desktopView = window.matchMedia('(hover: hover) and (pointer: fine) and (min-width: 721px) and (min-height: 541px)');
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 interface Drag {
@@ -67,6 +75,8 @@ export class CameraRig {
   private trauma = 0;
   private shakeClock = 0;
   private readonly shakeOffset = new THREE.Vector3();
+  private flight: { path: FlightPath; elapsed: number } | null = null;
+  private readonly flightPoint = { x: 0, z: 0 };
 
   onRightClick: () => void = () => {};
 
@@ -93,7 +103,12 @@ export class CameraRig {
     return this.touchGestureActive;
   }
 
+  get flying(): boolean {
+    return this.flight !== null;
+  }
+
   reset(): void {
+    this.flight = null;
     this.drag = null;
     this.touches.clear();
     this.pinch = null;
@@ -145,6 +160,44 @@ export class CameraRig {
     }
   }
 
+  flyOver(path: FlightPath): void {
+    if (reducedMotion.matches) return;
+    this.reset();
+    this.flight = { path, elapsed: 0 };
+    this.desiredTarget.set(path.start.x, 0, path.start.z);
+    this.clampTarget();
+    this.target.copy(this.desiredTarget);
+    this.distance = this.desiredDistance = this.flightDistance();
+    this.apply();
+  }
+
+  skipFlight(): void {
+    this.endFlight(SKIP_SETTLE_RATE);
+  }
+
+  private endFlight(rate: number): void {
+    if (!this.flight) return;
+    this.flight = null;
+    this.focusOn(0, 0, 1, rate);
+  }
+
+  private fly(dt: number): void {
+    const flight = this.flight!;
+    flight.elapsed += dt;
+    const p = flight.path.pointAt(flight.elapsed, this.flightPoint);
+    this.desiredTarget.set(p.x, 0, p.z);
+    this.clampTarget();
+    const smoothing = 1 - Math.exp(-dt * FLIGHT_SMOOTHING_RATE);
+    this.target.lerp(this.desiredTarget, smoothing);
+    this.distance += (this.flightDistance() - this.distance) * smoothing;
+    this.apply();
+    if (flight.elapsed >= flight.path.duration + FLIGHT_HOLD) this.endFlight(SETTLE_RATE);
+  }
+
+  private flightDistance(): number {
+    return Math.max(this.minDistance, this.fitDistance() * FLIGHT_ZOOM);
+  }
+
   drift(dt: number): void {
     this.decayShake(dt);
     if (!reducedMotion.matches) this.driftTime += dt;
@@ -153,7 +206,7 @@ export class CameraRig {
       0,
       Math.cos(this.driftTime * 0.037) * this.halfDepth * 0.3,
     );
-    this.desiredDistance = THREE.MathUtils.clamp(this.fitDistance() * 0.72, this.minDistance, this.maxDistance);
+    this.desiredDistance = THREE.MathUtils.clamp(this.fitDistance(this.camera.aspect < 1 ? PORTRAIT_FIT_MARGIN : FIT_MARGIN) * 0.72, this.minDistance, this.maxDistance);
     const smoothing = reducedMotion.matches ? 1 : 1 - Math.exp(-dt * DRIFT_SMOOTHING_RATE);
     this.distance += (this.desiredDistance - this.distance) * smoothing;
     this.target.lerp(this.desiredTarget, smoothing);
@@ -162,6 +215,7 @@ export class CameraRig {
 
   update(dt: number): void {
     this.decayShake(dt);
+    if (this.flight) return this.fly(dt);
     const move = this.move.set(0, 0, 0);
     if (this.held('KeyW', 'ArrowUp')) move.add(FORWARD);
     if (this.held('KeyS', 'ArrowDown')) move.sub(FORWARD);
@@ -288,12 +342,17 @@ export class CameraRig {
     return codes.some((c) => this.heldKeys.has(c));
   }
 
-  private fitDistance(margin = this.camera.aspect < 1 ? PORTRAIT_FIT_MARGIN : FIT_MARGIN): number {
+  private fitDistance(margin = this.defaultMargin()): number {
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
     const byWidth = (this.halfWidth + margin) / Math.tan(hFov / 2);
     const byDepth = (this.halfDepth + margin) / Math.tan(vFov / 2);
     return THREE.MathUtils.clamp(Math.max(byWidth, byDepth), this.minDistance, 90);
+  }
+
+  private defaultMargin(): number {
+    if (this.camera.aspect < 1) return PORTRAIT_FIT_MARGIN;
+    return desktopView.matches ? DESKTOP_FIT_MARGIN : FIT_MARGIN;
   }
 
   private zoomOutLimit(): number {
@@ -334,6 +393,7 @@ export class CameraRig {
       'wheel',
       (e) => {
         e.preventDefault();
+        this.flight = null;
         this.focusRate = null;
         this.desiredDistance = THREE.MathUtils.clamp(this.desiredDistance * (1 + e.deltaY * 0.0012), this.minDistance, this.maxDistance);
       },
