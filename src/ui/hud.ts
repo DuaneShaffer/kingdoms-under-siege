@@ -541,6 +541,9 @@ export class Hud {
     this.menuNights.hidden = this.menuNightsNote.hidden = !actions.toggleBrightNights;
     this.menuNights.addEventListener('click', () => actions.toggleBrightNights?.());
     this.sky.addEventListener('click', () => actions.readSky?.());
+    this.endingReport.addEventListener('toggle', () => {
+      if (this.endingReport.open && this.ending.classList.contains('is-reward')) this.revealInCard(this.endingReport);
+    });
     byId('continue-run').addEventListener('click', () => actions.continueRun());
     byId('new-run').addEventListener('click', () => actions.newRun());
     this.startLinked.addEventListener('click', () => this.confirmOverSaved(this.startLinked, () => actions.startLinked()));
@@ -1354,11 +1357,15 @@ export class Hud {
   }
 
   private revealMarket(): void {
+    this.revealInCard(this.endingMarket);
+  }
+
+  private revealInCard(el: HTMLElement): void {
     const card = this.endingCard.getBoundingClientRect();
-    const market = this.endingMarket.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
     const visibleBottom = card.bottom - this.endingMarch.offsetHeight;
-    if (market.bottom <= visibleBottom) return;
-    const top = this.endingCard.scrollTop + market.top - card.top - 8;
+    if (box.bottom <= visibleBottom) return;
+    const top = this.endingCard.scrollTop + box.top - card.top - 8;
     this.endingCard.scrollTo({ top, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
   }
 

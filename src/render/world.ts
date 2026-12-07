@@ -298,7 +298,7 @@ const ROAD_PROFILE: readonly [offset: number, shade: number][] = [
   [0.55, 0.95],
 ];
 
-const ROAD_MOONLIGHT = 0.2;
+const ROAD_MOONLIGHT = 0.5;
 const ROAD_MOONLIT_BY = nightnessAt(NIGHT_CAP.bright);
 
 function buildRoad(

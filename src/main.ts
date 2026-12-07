@@ -16,7 +16,7 @@ import { WALL_SHIELDS } from './data/keep';
 import { LEVELS } from './data/levels';
 import { TOWER_ORDER, TOWERS } from './data/towers';
 import { MARKSMAN_MULTIPLIER } from './data/honours';
-import type { AbilityKind, EnemyKind, HonourKind, Lighting, TargetMode, TowerKind, TowerStats } from './data/types';
+import type { AbilityKind, EnemyKind, HonourKind, Lighting, TargetMode, TowerKind } from './data/types';
 import { darkHint, darkTouchHint, duskLine, lightsHint, lightSources, litHint, nightRule, skyLine, windTurnSub } from './daySpeech';
 import { type Arms, armsOf, liveryOf, TINCTURE_HEX } from './heraldry/arms';
 import { woundsAt } from './keep';
@@ -49,14 +49,14 @@ import { dailySeed, randomSeed, seedFromQuery } from './seedWords';
 import { AMBIENCE, riverLevel, vanguardOf, windPan } from './soundscape';
 import type { GameEvent } from './sim/entities';
 import { Game, LEVY_CROWNS, MUSTER_CROWNS, PLACEMENT_MESSAGES } from './sim/game';
-import { honoursOf, round2 } from './sim/loadout';
+import { honoursOf } from './sim/loadout';
 import { within } from './sim/math';
 import { distanceToRiver } from './sim/terrain';
 import { VOWS, type VowId } from './vows';
 import { YAW } from './render/cameraAngles';
 import { CameraRig, CLICK_SLOP, isTyping, TOUCH_SLOP } from './render/cameraRig';
 import { REHANG, type ShieldDrop } from './render/castle';
-import { CLOCK, clockOf, DAY_FADE, dayClock, NIGHT_CAP, WIND_LOOK } from './render/daylight';
+import { CLOCK, clockOf, DAY_FADE, dayClock, NIGHT_CAP, TOUCH_RIM_GAIN, WIND_LOOK } from './render/daylight';
 import { Effects } from './render/effects';
 import { FlightPath } from './render/flyover';
 import { PlacementGhost } from './render/ghost';
@@ -318,7 +318,7 @@ const hud = new Hud({
     state.ambience = level;
   },
   toggleBrightNights: () => toggleBrightNights(),
-  readSky: () => hud.toast(skyLine(game)),
+  readSky: () => readSky(),
 });
 
 function loadBattle(current: RunState, firstVisit = false, rehangFrom?: number): void {
@@ -1593,7 +1593,7 @@ function updateGhost(): void {
   const spec = TOWERS[state.buildKind];
   const stats = (veteran && game.veteranStats()) || game.statsFor(state.buildKind, spec.stats);
   const range = game.rangeAt(state.buildKind, p.x, p.z, stats);
-  const fullRange = unlitRange(state.buildKind, p.x, p.z, stats, range);
+  const fullRange = game.unlitRangeAt(state.buildKind, p.x, p.z, stats);
   ghostDarkRange = range < fullRange ? range : null;
   if (game.night && spec.stats.aura) previewLight(p.x, p.z);
   const survey = spec.projectile ? { routes: game.routes, roadWidth: game.level.roadWidth } : null;
@@ -1609,12 +1609,6 @@ function previewLight(x: number, z: number): void {
   lightSpot.x = x;
   lightSpot.z = z;
   views.setLightPreview(lightSpot);
-}
-
-function unlitRange(kind: TowerKind, x: number, z: number, stats: TowerStats, range: number): number {
-  if (!game.night || !TOWERS[kind].projectile || game.litBy(x, z, true) !== null) return range;
-  const alone = round2(stats.range * (1 + game.rules.loneRange));
-  return round2(alone * (1 - NIGHT.rangeLoss)) === range ? alone : stats.range;
 }
 
 function nightHint(kind: TowerKind, x: number, z: number, range: number): string {
@@ -1775,8 +1769,13 @@ function updateDay(dt: number): void {
   stage.tickDaylight(dt);
   world.setDaylight(stage.daylight);
   easeWind(dt);
-  views.setNight(stage.daylight.nightness);
+  views.setNight(stage.daylight.nightness, usingTouch && !state.brightNights ? TOUCH_RIM_GAIN : 1);
   showNight(game.night);
+}
+
+function readSky(): void {
+  hud.toast(skyLine(game));
+  if (game.night) views.revealDark();
 }
 
 function showNight(night: boolean): void {

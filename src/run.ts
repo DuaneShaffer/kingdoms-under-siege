@@ -146,18 +146,40 @@ export function restoreRun(saved: unknown): RunState | null {
   if (run.version === 2) run = { ...run, version: 3, vow: null, veteran: null, earned: run.earned && { ...run.earned, vow: null, spent: 0 } };
   if (run.version === 3) run = { ...run, version: 4, lastStandSpent: false };
   if (run.version !== 4) return null;
+  const towers = sortTowers([...STARTING_TOWERS, ...listOf(run.towers)]);
+  const offer = listOf(run.offer).filter(isKnownReward);
+  const chosen = run.freeChoice == null ? undefined : run.offer?.[run.freeChoice];
   const restored: RunState = {
     ...run,
-    freeChoice: run.freeChoice ?? null,
+    towers,
+    abilities: ABILITY_ORDER.filter((k) => listOf(run.abilities).includes(k)),
+    boons: listOf(run.boons).filter((id): id is string => BOON_IDS.includes(id as string)),
+    offer,
+    freeChoice: chosen && offer.includes(chosen) ? offer.indexOf(chosen) : null,
+    shop: listOf(run.shop).filter((item): item is ShopItem => !!item && typeof item === 'object' && isKnownReward((item as ShopItem).reward)),
     carried: run.carried ?? 0,
-    bought: run.bought ?? [],
+    bought: listOf(run.bought).filter(isKnownReward),
     vow: isVowId(run.vow) ? run.vow : null,
-    veteran: cleanVeteran(run.veteran, run.towers),
-    earned: run.earned && { ...run.earned, vow: run.earned.vow ?? null, spent: run.earned.spent ?? 0 },
+    veteran: cleanVeteran(run.veteran, towers),
+    earned: run.earned && { ...run.earned, vow: isVowId(run.earned.vow?.id) ? run.earned.vow : null, spent: run.earned.spent ?? 0 },
     lastStandSpent: run.lastStandSpent === true,
   };
+  if (restored.status === 'opening' && restored.offer.every((r) => openingTaken(restored, r))) restored.offer = rollOpening(restored);
+  if (restored.status === 'reward' && !restored.freeTaken && !restored.offer.length) restored.offer = rollOffer(restored);
   if (freshShop) restored.shop = rollShop(restored);
   return restored;
+}
+
+function listOf(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function isKnownReward(value: unknown): value is Reward {
+  if (!value || typeof value !== 'object') return false;
+  const reward = value as Partial<{ type: string; kind: string; id: string }>;
+  if (reward.type === 'tower') return (TOWER_ORDER as string[]).includes(reward.kind!);
+  if (reward.type === 'ability') return (ABILITY_ORDER as string[]).includes(reward.kind!);
+  return reward.type === 'boon' && BOON_IDS.includes(reward.id!);
 }
 
 function cleanVeteran(v: unknown, towers: TowerKind[]): Veteran | null {
@@ -438,7 +460,7 @@ export function describeReward(reward: Reward): RewardInfo {
   return { label: 'Boon', name: boon.name, description: boon.description };
 }
 
-function sortTowers(kinds: TowerKind[]): TowerKind[] {
+function sortTowers(kinds: readonly unknown[]): TowerKind[] {
   return TOWER_ORDER.filter((k) => kinds.includes(k));
 }
 

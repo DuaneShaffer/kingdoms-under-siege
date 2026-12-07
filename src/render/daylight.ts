@@ -102,6 +102,7 @@ export function dayClock(parts: readonly Lighting[], wave: number): number {
 }
 
 export const nightnessAt = (clock: number): number => Math.min(1, Math.max(0, clock - CLOCK.dusk));
+export const TOUCH_RIM_GAIN = 1 / nightnessAt(NIGHT_CAP.touch);
 
 export function presetAt(clock: number, out: LightingPreset = blankPreset()): LightingPreset {
   const c = Math.min(LAST_KEY, Math.max(0, clock));

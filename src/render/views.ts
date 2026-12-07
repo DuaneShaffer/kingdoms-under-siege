@@ -104,6 +104,7 @@ interface TowerView {
   aura: AuraPulse | null;
   top: number;
   tint: number;
+  lift: number;
 }
 
 interface RetiringView {
@@ -152,8 +153,14 @@ const AIM_TINT = new THREE.Color(0xffb38a);
 const WHITE = new THREE.Color(0xffffff);
 const SELECTED_LIFT = 0x2a2418;
 const LIT_TINT = 0x3a2410;
+const MOON_TINT = 0x0c1a22;
+const MOON_LIFT = 0x1a2a36;
+const MOON_REVEAL = 0x284a64;
+const LIT = new THREE.Color(LIT_TINT);
+const REVEAL = new THREE.Color(MOON_REVEAL);
 const LIT_FROM = 0.3;
 const PREVIEW_PULSE = 5;
+const REVEAL_SECONDS = (4 * Math.PI) / PREVIEW_PULSE;
 const NIGHT_RIM = 0x1a2034;
 const NIGHT_RIM_STRENGTH = 0.6;
 const MOON_GREY = 0xaab5cd;
@@ -236,8 +243,10 @@ export class EntityViews {
   private time = 0;
   private enemyShadows = true;
   private nightness = 0;
+  private rimGain = 1;
   private readonly rim = new THREE.Color(0, 0, 0);
   private lightPreview: LightSpot | null = null;
+  private revealFrom = -Infinity;
   private readonly tintColor = new THREE.Color();
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, game: Game) {
@@ -330,14 +339,19 @@ export class EntityViews {
     this.targeted = area;
   }
 
-  setNight(nightness: number): void {
-    if (nightness === this.nightness) return;
+  setNight(nightness: number, rimGain = 1): void {
+    if (nightness === this.nightness && rimGain === this.rimGain) return;
     this.nightness = nightness;
-    this.rim.setHex(NIGHT_RIM).multiplyScalar(NIGHT_RIM_STRENGTH * nightness);
+    this.rimGain = rimGain;
+    this.rim.setHex(NIGHT_RIM).multiplyScalar(NIGHT_RIM_STRENGTH * Math.min(1, nightness * rimGain));
   }
 
   setLightPreview(spot: LightSpot | null): void {
     this.lightPreview = spot;
+  }
+
+  revealDark(): void {
+    this.revealFrom = this.time;
   }
 
   setMarkAim(enemyId: number | null): void {
@@ -673,6 +687,7 @@ export class EntityViews {
       aura: tower.kind === 'banner' && tower.stats.aura ? this.createAura() : null,
       top,
       tint: 0,
+      lift: SELECTED_LIFT,
     };
     this.towers.set(tower.id, view);
     return view;
@@ -860,24 +875,39 @@ export class EntityViews {
   private setLift(view: TowerView | null): void {
     if (view === this.lifted) return;
     if (this.lifted) setEmissive(this.lifted.model, this.lifted.tint);
-    if (view) setEmissive(view.model, SELECTED_LIFT);
+    if (view) setEmissive(view.model, view.lift);
     this.lifted = view;
   }
 
   private updateTint(view: TowerView, tower: Tower): void {
-    const tint = this.tintOf(tower);
+    const moonlit = this.isMoonlit(tower);
+    const lift = moonlit ? MOON_LIFT : SELECTED_LIFT;
+    if (lift !== view.lift) {
+      view.lift = lift;
+      if (view === this.lifted) setEmissive(view.model, lift);
+    }
+    const tint = moonlit ? this.moonTintOf(tower) : this.nightness > LIT_FROM && TOWERS[tower.kind].projectile ? LIT_TINT : 0;
     if (tint === view.tint) return;
     view.tint = tint;
     if (view !== this.lifted) setEmissive(view.model, tint);
   }
 
-  private tintOf(tower: Tower): number {
-    if (this.nightness <= LIT_FROM || !TOWERS[tower.kind].projectile) return 0;
-    if (!tower.dark) return LIT_TINT;
+  private isMoonlit(tower: Tower): boolean {
+    return this.nightness > LIT_FROM && !!TOWERS[tower.kind].projectile && tower.dark;
+  }
+
+  private moonTintOf(tower: Tower): number {
     const spot = this.lightPreview;
-    if (!spot || Math.hypot(tower.x - spot.x, tower.z - spot.z) > spot.reach) return 0;
-    const pulse = 0.5 + 0.5 * Math.sin(this.time * PREVIEW_PULSE);
-    return this.tintColor.setHex(LIT_TINT).multiplyScalar(reducedMotion.matches ? 1 : pulse).getHex();
+    if (spot && Math.hypot(tower.x - spot.x, tower.z - spot.z) <= spot.reach) return this.pulse(LIT, LIT_TINT, this.time);
+    const revealed = this.time - this.revealFrom;
+    if (revealed < REVEAL_SECONDS) return this.pulse(REVEAL, MOON_REVEAL, revealed);
+    return MOON_TINT;
+  }
+
+  private pulse(peak: THREE.Color, steady: number, phase: number): number {
+    if (reducedMotion.matches) return steady;
+    const amount = 0.5 - 0.5 * Math.cos(phase * PREVIEW_PULSE);
+    return this.tintColor.setHex(MOON_TINT).lerp(peak, amount).getHex();
   }
 
   private removeTowerExtras(view: TowerView): void {

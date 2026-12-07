@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DOWNWIND } from '../data/day';
+import { DOWNWIND, WIND_FROM } from '../data/day';
 import { YAW } from './cameraAngles';
 import { FLAG_MAX_TURN, flagHeading, glslFloat, gustAt, screenBearing, WIND_VERTEX } from './wind';
 
@@ -50,5 +50,14 @@ describe('wind', () => {
     expect(screenBearing(Math.cos(YAW), -Math.sin(YAW), YAW)).toBeCloseTo(90, 9);
     expect(screenBearing(Math.sin(YAW), Math.cos(YAW), YAW)).toBeCloseTo(180, 9);
     expect(screenBearing(-Math.cos(YAW), Math.sin(YAW), YAW)).toBeCloseTo(270, 9);
+  });
+
+  it('the vane points downwind: wind from the west turns the arrow screen-east after camera yaw', () => {
+    const west = DOWNWIND[WIND_FROM.indexOf('west')];
+    const bearing = screenBearing(west[0], west[1], YAW);
+    expect(bearing).toBeGreaterThan(45);
+    expect(bearing).toBeLessThan(135);
+    const east = DOWNWIND[WIND_FROM.indexOf('east')];
+    expect(screenBearing(east[0], east[1], YAW)).toBeCloseTo((bearing + 180) % 360, 9);
   });
 });

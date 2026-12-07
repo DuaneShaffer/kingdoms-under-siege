@@ -3041,7 +3041,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
   #ending.is-reward .ending__card {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: repeat(6, auto) 1fr repeat(3, auto);
+    grid-template-rows: repeat(6, auto) minmax(min-content, 1fr) repeat(3, auto);
     grid-template-areas:
       'head head'
       'fallback fallback'
@@ -3107,6 +3107,12 @@ html:not(.compact) .menu__boons:not([hidden]) {
   #ending.is-reward .report {
     grid-area: report;
     margin-bottom: 10px;
+  }
+  #ending.is-reward .summary table {
+    max-width: 36rem;
+  }
+  #ending.is-reward .summary .ledger {
+    max-width: 28ch;
   }
   #ending.is-reward .march {
     grid-area: march;
@@ -5238,6 +5244,24 @@ html:not(.compact) .menu__boons:not([hidden]) {
 @media (orientation: landscape) and (max-height: 540px) {
   .compact .enemy-note:not([hidden]) {
     max-width: min(46vw, 400px);
+  }
+  .compact .toast {
+    position: fixed;
+    top: calc(var(--safe-t) + var(--top-h) + var(--edge) + 6px);
+    bottom: auto;
+    left: calc(var(--safe-l) + var(--edge));
+    max-width: min(calc(100vw - var(--safe-l) - var(--safe-r) - 2 * var(--edge)), 560px);
+    transform: translateY(-10px);
+    text-align: left;
+  }
+  .compact .toast.is-visible {
+    transform: none;
+  }
+  .compact :is(.vow, .night, .enemy-note) {
+    transition: opacity 200ms;
+  }
+  .compact #app:has(.toast.is-visible) :is(.vow, .night, .enemy-note) {
+    opacity: 0;
   }
 }
 

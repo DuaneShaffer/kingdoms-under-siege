@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { NIGHT, ONE_DAY, WIND } from '../data/day';
 import { ENEMIES } from '../data/enemies';
 import { LEVEL_1 } from '../data/level1';
+import { TOWER_ORDER, TOWERS } from '../data/towers';
 import type { DaySpec, WaveGroup } from '../data/types';
 import { autoplay, competent } from './bots';
 import type { Enemy, GameEvent, Tower } from './entities';
@@ -307,6 +308,26 @@ describe('the night', () => {
     const drift = quiet.driftAt('watchtower', range);
     expect(quiet.reachCentre(tower)).toEqual({ x: tower.x + drift.x, z: tower.z + drift.z });
     expect(new Game(tenWaves, loadoutWith({ day: always('noon') })).rangeAt('watchtower', -2, 1.5)).toBe(3.6);
+  });
+
+  it('unlitRangeAt is the daytime range of a dark spot at night, for every tower and tier, alone or in company', () => {
+    for (const boons of [[], ['long-shadows']]) {
+      for (const company of [false, true]) {
+        const dark = new Game(tenWaves, loadoutWith({ day: always('night'), boons }));
+        const noon = new Game(tenWaves, loadoutWith({ day: always('noon'), boons }));
+        if (company) for (const game of [dark, noon]) built(game, 'watchtower', -2, 1.5);
+        for (const kind of TOWER_ORDER) {
+          const spec = TOWERS[kind];
+          for (const base of [spec.stats, ...spec.branches.flatMap((b) => b.tiers.map((t) => t.stats))]) {
+            const stats = dark.statsFor(kind, base);
+            const daytime = noon.rangeAt(kind, -2, 1.5, stats);
+            expect(dark.unlitRangeAt(kind, -2, 1.5, stats)).toBe(daytime);
+            if (spec.projectile) expect(dark.rangeAt(kind, -2, 1.5, stats)).toBeLessThan(daytime);
+            if (spec.projectile && boons.length) expect(daytime > stats.range).toBe(!company);
+          }
+        }
+      }
+    }
   });
 
   it('night time in the dark is counted only while a wave is on the road', () => {

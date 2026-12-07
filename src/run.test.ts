@@ -5,6 +5,7 @@ import { TOWER_ORDER } from './data/towers';
 import type { TowerKind } from './data/types';
 import { BALANCE_SEEDS } from './sim/bots';
 import type { TowerRecord } from './sim/entities';
+import { Game } from './sim/game';
 import {
   type BattleNotes,
   boonEligible,
@@ -12,9 +13,11 @@ import {
   canBuy,
   canReroll,
   dayFor,
+  describeReward,
   earningsFor,
   enlistVeteran,
   finishBattle,
+  levelFor,
   livesGainedAtReward,
   loadoutFor,
   marchOn,
@@ -611,5 +614,78 @@ describe('the day of each battle', () => {
       expect(loadout.lastStandSpent).toBe(run.lastStandSpent);
     }
     expect(loadoutFor(reward).lastStandSpent).toBe(true);
+  });
+});
+
+describe('saved runs naming things the game no longer has', () => {
+  const ghostBoon = { type: 'boon', id: 'ghost-guild' };
+  const catapult = { type: 'tower', kind: 'catapult' };
+  const meteor = { type: 'ability', kind: 'meteor' };
+  const clean = atReward({
+    abilities: ['volley'],
+    boons: ['fletchers'],
+    offer: [frost, fletchers, walls],
+    freeTaken: true,
+    freeChoice: 1,
+    shop: [item(frost), item(walls)],
+    bought: [walls],
+  });
+  const stale = {
+    ...clean,
+    towers: [...clean.towers, 'catapult', 'constructor'],
+    abilities: ['meteor', 'volley', 'volley'],
+    boons: ['ghost-guild', 'fletchers', 'toString'],
+    offer: [frost, ghostBoon, fletchers, walls],
+    freeChoice: 2,
+    shop: [item(frost), { reward: catapult, price: 8 }, item(walls), 'junk', { reward: meteor, price: 5 }],
+    bought: [walls, meteor, ghostBoon],
+  };
+
+  it('drop unknown towers, abilities, boons and rewards, keeping the free pick on the same reward', () => {
+    const run = restoreRun(JSON.parse(JSON.stringify(stale)))!;
+    expect(run).toEqual(clean);
+    expect(restoreRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+  });
+
+  it('leave nothing behind that the reward screen or the battle cannot read', () => {
+    const run = restoreRun(JSON.parse(JSON.stringify({ ...stale, freeTaken: false, freeChoice: null })))!;
+    for (const reward of [...run.offer, ...run.shop.map((s) => s.reward), ...run.bought]) expect(describeReward(reward).name).toBeTruthy();
+    expect(() => run.shop.forEach((_, i) => canBuy(run, i))).not.toThrow();
+    expect(livesGainedAtReward(takeFree(run, 1))).toBe(BOONS.walls.kingdom!.lives);
+    expect(() => new Game(levelFor(run), loadoutFor(marchOn(takeFree(run, 0))))).not.toThrow();
+  });
+
+  it('forget a free pick that was itself unknown', () => {
+    expect(restoreRun({ ...stale, freeChoice: 1 })!.freeChoice).toBeNull();
+    expect(restoreRun({ ...stale, freeChoice: 9 })!.freeChoice).toBeNull();
+  });
+
+  it('keep the starting towers and empty out lists that are not lists', () => {
+    const run = restoreRun({ ...stale, towers: 'catapult', abilities: null, boons: { fletchers: true }, offer: 7, shop: undefined, bought: 'walls' })!;
+    expect(run).toMatchObject({ towers: ['watchtower', 'bombard'], abilities: [], boons: [], offer: [], shop: [], bought: [], freeChoice: null });
+  });
+
+  it('forget an earned vow the game no longer has', () => {
+    const earned = { ...clean.earned!, vow: { id: 'ghost-vow', kept: true, crowns: 2 } };
+    expect(restoreRun(JSON.parse(JSON.stringify({ ...stale, earned })))!.earned!.vow).toBeNull();
+    const vow = { id: 'not-one-stone' as VowId, kept: false, crowns: -2 };
+    expect(restoreRun({ ...stale, earned: { ...earned, vow } })!.earned!.vow).toEqual(vow);
+  });
+
+  it('roll a fresh free offer when every offered reward was unknown', () => {
+    const run = restoreRun({ ...stale, offer: [ghostBoon, catapult, meteor], freeTaken: false, freeChoice: null })!;
+    expect(run.offer).toHaveLength(3);
+    expect(marchOn(takeFree(run, 0)).status).toBe('battle');
+  });
+
+  it('roll a fresh opening when every opening boon was unknown', () => {
+    const run = restoreRun({ ...newRun(7), offer: [ghostBoon, { type: 'boon', id: 'toString' }] })!;
+    expect(run.offer).toHaveLength(OPENING_CHOICES);
+    expect(takeOpening(run, 0).status).toBe('battle');
+  });
+
+  it('clean older saves on the way up the version ladder', () => {
+    const { lastStandSpent: _l, ...v3 } = { ...stale, version: 3 };
+    expect(restoreRun(JSON.parse(JSON.stringify(v3)))).toEqual(clean);
   });
 });

@@ -437,8 +437,12 @@ export class Game {
     return null;
   }
 
+  unlitRangeAt(kind: TowerKind, x: number, z: number, stats: TowerStats = this.statsFor(kind, TOWERS[kind].stats)): number {
+    return this.standsAlone(kind, { x, z }) ? round2(stats.range * (1 + this.rules.loneRange)) : stats.range;
+  }
+
   rangeAt(kind: TowerKind, x: number, z: number, stats: TowerStats = this.statsFor(kind, TOWERS[kind].stats)): number {
-    const range = this.standsAlone(kind, { x, z }) ? round2(stats.range * (1 + this.rules.loneRange)) : stats.range;
+    const range = this.unlitRangeAt(kind, x, z, stats);
     return this.night && TOWERS[kind].projectile && this.litBy(x, z, true) === null ? round2(range * (1 - NIGHT.rangeLoss)) : range;
   }
 
