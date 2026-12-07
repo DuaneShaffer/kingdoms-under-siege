@@ -37,6 +37,7 @@ const LIST: BoonSpec[] = [
   { id: 'second-quiver', name: 'Second Quiver', description: 'Volley holds two charges.', scope: { ability: 'volley' }, charge: 'quiver', rules: { volleyCharges: 1 } },
   { id: 'ransom', name: 'Ransom', description: 'Armored Knights pay 10 more gold.', scope: { kingdom: true }, charge: 'fetterlock', rules: { knightRansom: 10 } },
   { id: 'gleaners', name: 'Gleaners', description: "Kills inside a War Banner's circle pay double gold.", scope: { tower: 'banner' }, charge: 'pennon', rules: { bannerBounty: 1 } },
+  { id: 'hoarfrost', name: 'Hoarfrost', description: 'Frost towers reach 20% farther.', scope: { category: 'frost' }, charge: 'snowflake', tower: { range: 0.2 } },
 ];
 
 export const BOONS: Record<string, BoonSpec> = Object.fromEntries(LIST.map((b) => [b.id, b]));

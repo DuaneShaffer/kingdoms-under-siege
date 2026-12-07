@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BOONS } from '../data/boons';
 import { ENEMIES } from '../data/enemies';
-import { CRATER, STEWARD_CAP, WINTER } from '../data/honours';
+import { CRATER, HONOURS, MARKSMAN_MULTIPLIER, STEWARD_CAP, WINTER } from '../data/honours';
 import type { GameEvent } from './entities';
 import { Game } from './game';
 import { boonCategory, honoursOf, round2 } from './loadout';
@@ -24,6 +24,15 @@ describe('Honours', () => {
     expect(honoursOf(['fletchers', 'keen-eyes', 'quick-hands'])).toEqual(['marksman']);
     expect(honoursOf(['fletchers', 'keen-eyes', 'fletchers', 'masons', 'drillmasters', 'bounty'])).toEqual([]);
     expect(honoursOf(['gleaners', 'beacons', 'royal-charter', 'black-powder', 'wide-blast', 'shatter', 'fletchers'])).toEqual(['sapper', 'steward']);
+  });
+
+  it('states each Honour’s numbers from its constants', () => {
+    const multiplier = MARKSMAN_MULTIPLIER === 3 ? 'triple' : `${MARKSMAN_MULTIPLIER}×`;
+    expect(HONOURS.marksman.rule).toContain(`deals ${multiplier} damage`);
+    expect(HONOURS.marksman.short).toContain(multiplier);
+    expect(HONOURS.sapper.rule).toContain(`by ${Math.round((1 - CRATER.slowFactor) * 100)}% for ${CRATER.duration} seconds`);
+    expect(HONOURS.winter.rule).toContain(`chilled for ${WINTER.chilledSeconds} seconds straight freezes solid for ${WINTER.frozenSeconds} second`);
+    expect(HONOURS.winter.short).toMatch(WINTER.chilledSeconds === 6 ? /^six seconds/ : new RegExp(`^${WINTER.chilledSeconds} seconds`));
   });
 });
 

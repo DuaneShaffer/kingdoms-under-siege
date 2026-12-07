@@ -5,11 +5,14 @@ import {
   dueForFrame,
   frameBudget,
   FrameGovernor,
+  GLOW_BUDGETS,
+  glowBudget,
   guessTier,
   lighterTier,
   readSavedTier,
   resolveTier,
   stepTier,
+  TIERS,
   TOP_TIER,
   VsyncEstimate,
   vsyncsPerFrame,
@@ -50,6 +53,18 @@ describe('resolveTier', () => {
     };
     for (let t = 1; t <= TOP_TIER; t++) expect(casterLoad(t - 1)).toBeLessThanOrEqual(casterLoad(t));
     expect(casterLoad(0)).toBeLessThan(casterLoad(TOP_TIER - 1));
+  });
+});
+
+describe('glowBudget', () => {
+  it('glow budgets never shrink as tiers rise, and Low keeps the fewest', () => {
+    expect(GLOW_BUDGETS).toHaveLength(TIERS.length);
+    for (let tier = 1; tier <= TOP_TIER; tier++) {
+      expect(glowBudget(tier).torches).toBeGreaterThanOrEqual(glowBudget(tier - 1).torches);
+      expect(glowBudget(tier).pools).toBeGreaterThanOrEqual(glowBudget(tier - 1).pools);
+    }
+    expect(glowBudget(0).torches).toBeLessThan(glowBudget(1).torches);
+    expect(glowBudget(0).pools).toBeLessThan(glowBudget(1).pools);
   });
 });
 

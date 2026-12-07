@@ -11,6 +11,8 @@
   --gules-soft: #f0a39b;
   --gules-line: rgba(201, 70, 58, 0.6);
   --argent: #eef1f6;
+  --silver: #c8d2e6;
+  --parchment: #efe3c4;
   --mist: #aab5cd;
   --line: rgba(170, 181, 205, 0.3);
   --line-faint: rgba(170, 181, 205, 0.16);
@@ -303,8 +305,129 @@ button:disabled {
   margin-left: 5px;
 }
 
+.stat--sky {
+  display: block;
+  margin-top: 6px;
+}
+
+.stat--sky dd {
+  display: block;
+  font-family: var(--body);
+  font-size: var(--step--1);
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+.sky {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 7px;
+  row-gap: 2px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--mist);
+  text-align: left;
+}
+
+.sky__dial,
+.sky__words {
+  display: contents;
+}
+
+.sky__part {
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  color: var(--or);
+}
+
+.sky[data-part='night'] .sky__part {
+  color: var(--silver);
+}
+
+.sky__vane {
+  grid-area: 2 / 1;
+  display: grid;
+  width: 18px;
+  height: 18px;
+  color: var(--argent);
+  rotate: var(--bearing, 90deg);
+}
+
+.sky__vane .icon {
+  width: 100%;
+  height: 100%;
+}
+
+.sky__name {
+  grid-area: 1 / 2;
+}
+
+.sky__wind {
+  grid-area: 2 / 2;
+  text-wrap: balance;
+}
+
+.sky__wind::first-letter {
+  text-transform: uppercase;
+}
+
+@media (hover: hover) {
+  .sky:hover {
+    color: var(--argent);
+  }
+}
+
+@media (max-height: 820px) {
+  html:not(.compact) .stat--sky {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    margin-top: 0;
+  }
+  html:not(.compact) .sky {
+    display: block;
+    width: auto;
+  }
+  html:not(.compact) .sky__dial {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: calc(var(--step-1) * 1.2);
+  }
+  .sky__words {
+    position: absolute;
+    display: block;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sky__vane:not(.is-snapped) {
+    transition: rotate 3s cubic-bezier(0.37, 0, 0.63, 1);
+  }
+}
+
 .stat--lives.is-hit dd {
   animation: lives-hit 0.6s ease-out;
+}
+
+.stat--lives dd.is-sallied {
+  animation: lives-sallied 900ms ease-out;
+}
+
+.stat--lives.is-hit dd.is-sallied {
+  animation:
+    lives-hit 0.6s ease-out,
+    lives-sallied 900ms ease-out;
 }
 
 .stat--lives.is-low dt,
@@ -331,6 +454,27 @@ button:disabled {
 @keyframes lives-hit-still {
   from {
     color: var(--gules-text);
+  }
+}
+
+@keyframes lives-sallied {
+  0% {
+    text-shadow: 0 0 0 transparent;
+  }
+  22% {
+    color: var(--or-bright);
+    text-shadow:
+      0 0 2px rgba(255, 244, 214, 0.9),
+      0 0 14px color-mix(in srgb, var(--or-bright) 90%, transparent);
+  }
+  100% {
+    text-shadow: 0 0 0 transparent;
+  }
+}
+
+@keyframes lives-sallied-still {
+  from {
+    color: var(--or-bright);
   }
 }
 
@@ -508,9 +652,28 @@ button:disabled {
 
 .herald__timing {
   grid-column: 2;
+  display: grid;
   margin-top: 5px;
   color: var(--mist);
   line-height: 1.35;
+}
+
+.herald__timing > * {
+  grid-area: 1 / 1;
+}
+
+.herald__timing-sizer,
+.herald__wave--spacer {
+  visibility: hidden;
+}
+
+.herald__wave--spacer {
+  padding: 5px 0 6px;
+  border: 0;
+}
+
+html:not(.compact) #start-wave {
+  min-height: calc(1lh + 1.35 * var(--step--1) + 22px);
 }
 
 .herald__timing p {
@@ -528,6 +691,28 @@ button:disabled {
 
 .herald__group {
   white-space: nowrap;
+}
+
+.herald__day {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--mist);
+}
+
+.herald__wave.is-next .herald__day {
+  color: var(--argent);
+}
+
+:is(.herald__sky, .herald__wind) .icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.herald__wind .icon {
+  rotate: 45deg;
 }
 
 #app.is-inspecting .herald__wave:not(.is-next, .is-active) {
@@ -944,6 +1129,35 @@ html:not(.compact) .muster {
   margin: -6px 0 14px;
   color: var(--or);
   font-size: var(--step--1);
+}
+
+.boost--dark {
+  color: var(--azure);
+}
+
+.boost--lit,
+.boost--wind {
+  color: var(--mist);
+}
+
+.reach-notes {
+  font-variant-numeric: tabular-nums;
+}
+
+.reach-notes:empty {
+  display: none;
+}
+
+.reach-night {
+  display: grid;
+}
+
+.reach-night > * {
+  grid-area: 1 / 1;
+}
+
+.reach-night > [aria-hidden='true'] {
+  visibility: hidden;
 }
 
 .mastered {
@@ -1638,6 +1852,28 @@ html:not(.compact) .muster {
 .summary .is-mvp td:first-child {
   color: var(--or);
   font-weight: 700;
+}
+
+.summary .is-sally td:first-child {
+  font-family: var(--display);
+  font-style: italic;
+}
+
+.summary .summary__night {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: var(--step--1);
+  color: var(--mist);
+}
+
+.summary__night-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  color: var(--silver);
 }
 
 .mvp__icon {
@@ -3014,7 +3250,20 @@ html:not(.compact) .menu__boons:not([hidden]) {
   animation: curtain-out 600ms ease-out;
 }
 
+#curtain.is-playing--b {
+  animation: curtain-out-b 600ms ease-out;
+}
+
 @keyframes curtain-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes curtain-out-b {
   from {
     opacity: 1;
   }
@@ -3040,7 +3289,26 @@ html:not(.compact) .menu__boons:not([hidden]) {
   animation: intro 2.4s ease-out;
 }
 
+.intro.is-playing--b {
+  animation: intro-b 2.4s ease-out;
+}
+
 @keyframes intro {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  15%,
+  70% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes intro-b {
   0% {
     opacity: 0;
     transform: translateY(8px);
@@ -3128,6 +3396,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
 .wave-banner__sub {
   font-size: var(--step-0);
   color: var(--mist);
+  text-wrap: balance;
 }
 
 .wave-banner__sub:empty {
@@ -3149,6 +3418,24 @@ html:not(.compact) .menu__boons:not([hidden]) {
   font-size: calc(var(--step-3) * 1.3);
 }
 
+.wave-banner--stand .wave-banner__sub {
+  color: var(--parchment);
+  font-weight: 700;
+}
+
+.wave-banner--night {
+  background: linear-gradient(90deg, transparent, rgba(9, 14, 32, 0.92) 20% 80%, transparent);
+  border-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--silver) 40%, transparent) 20% 80%, transparent) 1;
+}
+
+.wave-banner--night .wave-banner__title {
+  color: var(--silver);
+}
+
+.wave-banner--wind .wave-banner__title {
+  color: var(--parchment);
+}
+
 
 @keyframes herald-still {
   from {
@@ -3160,6 +3447,15 @@ html:not(.compact) .menu__boons:not([hidden]) {
 }
 
 @keyframes intro-still {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes intro-still-b {
   from {
     opacity: 1;
   }
@@ -3231,8 +3527,14 @@ html:not(.compact) .menu__boons:not([hidden]) {
   color: var(--mist);
 }
 
+.setting:has(+ .setting__note:not([hidden])) {
+  border-bottom: 0;
+}
+
 .setting__note {
-  margin: 8px 4px 0;
+  margin: -4px 0 0;
+  padding: 0 4px 10px;
+  border-bottom: 1px solid var(--line-faint);
   font-size: var(--step--1);
   color: var(--mist);
   text-wrap: pretty;
@@ -3240,6 +3542,19 @@ html:not(.compact) .menu__boons:not([hidden]) {
 
 .setting--choice {
   padding-block: 0;
+}
+
+.setting--choice + .setting__note {
+  margin-top: 0;
+  padding-top: 3px;
+}
+
+.setting--choice.is-inert .choice button[aria-checked='true'] {
+  color: var(--mist);
+}
+
+.setting--choice.is-inert .choice button[aria-checked='true']::after {
+  border-top-color: var(--mist);
 }
 
 .choice {
@@ -3871,6 +4186,40 @@ html:not(.compact) .menu__boons:not([hidden]) {
   color: var(--mist);
   text-decoration: line-through;
   text-decoration-color: var(--gules-line);
+}
+
+.omens {
+  display: contents;
+}
+
+.night {
+  display: none;
+}
+
+:is(.night, .night-note) .night__icon,
+.day-note__icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  color: var(--silver);
+}
+
+.wave-notes .night-note {
+  gap: 6px;
+  color: var(--argent);
+}
+
+.night__name {
+  font-family: var(--display);
+  font-style: italic;
+  font-weight: 700;
+  color: var(--silver);
+}
+
+.night__sep {
+  color: var(--mist);
+  opacity: 0.6;
 }
 
 .ability {
@@ -4881,6 +5230,61 @@ html:not(.compact) .menu__boons:not([hidden]) {
   animation: hint-in 300ms ease-out;
 }
 
+.compact .enemy-note.enemy-note--right:not([hidden]) {
+  left: auto;
+  right: calc(var(--safe-r) + var(--edge));
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  .compact .enemy-note:not([hidden]) {
+    max-width: min(46vw, 400px);
+  }
+}
+
+.compact #app.is-night #scene::after {
+  opacity: 0.75;
+}
+
+.compact .stat--sky {
+  display: flex;
+  margin-top: 0;
+}
+
+.compact .sky {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto;
+  place-items: center;
+  width: 32px;
+  height: 44px;
+}
+
+.compact .sky::before {
+  content: '';
+  position: absolute;
+  inset: 0 -6px;
+}
+
+.compact .sky__dial {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+}
+
+.compact .sky__part {
+  width: 18px;
+  height: 18px;
+}
+
+.compact .sky__vane {
+  width: 22px;
+  height: 22px;
+}
+
+.compact .sky__words {
+  display: none;
+}
+
 .compact #app.is-paused .enemy-note {
   top: calc(var(--safe-t) + var(--top-h) + 52px);
 }
@@ -5258,6 +5662,11 @@ html:not(.compact) .menu__boons:not([hidden]) {
   font-size: var(--step--1);
 }
 
+.compact .reach-notes:not(:empty) {
+  display: grid;
+  gap: 8px;
+}
+
 .compact .upgrades {
   margin: 0;
   gap: 8px;
@@ -5482,23 +5891,44 @@ html:not(.compact) .menu__boons:not([hidden]) {
   box-shadow: 0 2px 8px rgba(8, 12, 26, 0.4);
 }
 
-.compact .vow:not([hidden]) {
+.compact .omens {
   position: fixed;
   top: calc(var(--safe-t) + var(--top-h) + var(--edge) + 6px);
   left: calc(var(--safe-l) + var(--edge));
-  max-width: calc(100% - var(--safe-l) - var(--safe-r) - 2 * var(--edge));
+  right: calc(var(--safe-r) + var(--edge));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.compact :is(.vow, .night):not([hidden]) {
+  display: flex;
   flex-wrap: nowrap;
+  align-items: baseline;
+  column-gap: 6px;
+  max-width: 100%;
   margin: 0;
   padding: 4px 10px 4px 8px;
   background: var(--glass);
   border: 1px solid var(--line-faint);
   border-radius: 3px;
-  font-size: 0.8125rem;
+  font-size: var(--step--1);
   white-space: nowrap;
 }
 
-.compact .vow__name {
-  font-size: 0.8125rem;
+.compact .night .night__icon {
+  align-self: center;
+  margin-top: 0;
+}
+
+.compact .night {
+  color: var(--argent);
+}
+
+.compact :is(.vow__name, .night__name) {
+  font-size: var(--step--1);
 }
 
 .compact .vow.is-kept {
@@ -5509,12 +5939,16 @@ html:not(.compact) .menu__boons:not([hidden]) {
   border-color: var(--gules-line);
 }
 
-.compact #app.has-vow .enemy-note {
+.compact #app:is(.has-vow, .has-night) .enemy-note {
   top: calc(var(--safe-t) + var(--top-h) + var(--edge) + 40px);
 }
 
-.compact #app.has-vow.is-paused .enemy-note {
+.compact #app:is(.has-vow, .has-night).is-paused .enemy-note {
   top: calc(var(--safe-t) + var(--top-h) + 86px);
+}
+
+.compact #app:is(.has-vow, .has-night).is-paused::after {
+  top: calc(var(--safe-t) + var(--top-h) + var(--edge) + 44px);
 }
 
 .compact .ability__count {
@@ -5678,7 +6112,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
 @media (prefers-reduced-motion: reduce) {
   #frost-overlay.is-active,
   #damage-overlay.is-active,
-  #curtain.is-playing,
+  #curtain:is(.is-playing, .is-playing--b),
   .levels__inner > *,
   .is-arriving > .reward,
   #ending:not([hidden]),
@@ -5686,7 +6120,7 @@ html:not(.compact) .menu__boons:not([hidden]) {
   .inspector:not([hidden]),
   .touch-hint.is-new,
   .compact .help.is-coaching,
-  .compact .enemy-note,
+  .compact .enemy-note:not([hidden]),
   .action-bar:not([hidden]),
   .ability.just-ready,
   .ability.just-ready::after,
@@ -5734,6 +6168,17 @@ html:not(.compact) .menu__boons:not([hidden]) {
   }
   .intro.is-playing {
     animation: intro-still 2.4s step-end;
+  }
+  .intro.is-playing--b {
+    animation: intro-still-b 2.4s step-end;
+  }
+  .stat--lives dd.is-sallied {
+    animation: lives-sallied-still 900ms ease-out;
+  }
+  .stat--lives.is-hit dd.is-sallied {
+    animation:
+      lives-hit-still 0.6s ease-out,
+      lives-sallied-still 900ms ease-out;
   }
   .forge,
   .button,

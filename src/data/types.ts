@@ -3,7 +3,7 @@ export type EnemyKind = 'goblin' | 'wolf' | 'orc' | 'shaman' | 'harpy' | 'knight
 export type ProjectileKind = 'arrow' | 'shell' | 'frost';
 export type TargetMode = 'first' | 'last' | 'strongest' | 'closest';
 export type AbilityKind = 'volley' | 'freeze';
-export type Lighting = 'morning' | 'noon' | 'dusk';
+export type Lighting = 'morning' | 'noon' | 'dusk' | 'night';
 export type TowerCategory = 'arrow' | 'siege' | 'frost' | 'support';
 
 export interface Slow {
@@ -92,6 +92,12 @@ export interface WaveGroup {
 export interface RiverSpec {
   points: [number, number][];
   width: number;
+}
+
+export interface DaySpec {
+  parts: readonly Lighting[]; // one per wave; the last entry repeats past its end
+  winds: readonly [number, number]; // compass quarter the wind blows FROM: before turnAt, then from turnAt on
+  turnAt: number; // the wave whose light brings the turn; > totalWaves means never
 }
 
 export interface LevelSpec {

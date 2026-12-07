@@ -1,15 +1,32 @@
 import { BOONS } from '../data/boons';
 import { TOWERS } from '../data/towers';
 import type { LevelSpec, TowerCategory, TowerKind, TowerStats } from '../data/types';
-import { buy, canBuy, finishBattle, levelFor, loadoutFor, marchOn, newRun, notesFrom, openingTaken, type Reward, type RunState, swearVow, takeFree, takeOpening } from '../run';
+import {
+  buy,
+  canBuy,
+  finishBattle,
+  levelFor,
+  loadoutFor,
+  marchOn,
+  newRun,
+  notesFrom,
+  openingTaken,
+  type Reward,
+  RUN_LENGTH,
+  type RunState,
+  swearVow,
+  takeFree,
+  takeOpening,
+} from '../run';
 import type { VowId } from '../vows';
 import type { GameStats } from './entities';
 import { Game } from './game';
 import { boonCategory } from './loadout';
+import type { Vec2 } from './math';
 
 export type Action = { build: TowerKind } | { upgrade: TowerKind; branch: number };
 
-export function bestSpot(game: Game, kind: TowerKind, free = false, stats: TowerStats = game.statsFor(kind, TOWERS[kind].stats)) {
+export function bestSpot(game: Game, kind: TowerKind, free = false, stats: TowerStats = game.statsFor(kind, TOWERS[kind].stats), weather = false) {
   const range = stats.range;
   const samples: { x: number; z: number }[] = [];
   const flyersMatter = !stats.groundOnly && game.level.waves.some((w) => w.some((g) => g.enemy === 'harpy'));
@@ -24,7 +41,9 @@ export function bestSpot(game: Game, kind: TowerKind, free = false, stats: Tower
       const score =
         kind === 'banner'
           ? towers.filter((t) => Math.hypot(t.x - x, t.z - z) <= range).length
-          : samples.filter((s) => Math.hypot(s.x - x, s.z - z) <= range).length;
+          : weather
+            ? roadInReach(game, kind, x, z, stats, samples)
+            : samples.filter((s) => Math.hypot(s.x - x, s.z - z) <= range).length;
       if (score > bestScore) {
         bestScore = score;
         best = { x, z };
@@ -34,13 +53,19 @@ export function bestSpot(game: Game, kind: TowerKind, free = false, stats: Tower
   return best;
 }
 
-function attempt(game: Game, action: Action): boolean {
+function roadInReach(game: Game, kind: TowerKind, x: number, z: number, stats: TowerStats, samples: readonly Vec2[]): number {
+  const range = game.rangeAt(kind, x, z, stats);
+  const drift = game.driftAt(kind, range);
+  return samples.filter((s) => Math.hypot(s.x - x - drift.x, s.z - z - drift.z) <= range).length;
+}
+
+function attempt(game: Game, action: Action, weather: boolean): boolean {
   if ('build' in action && game.atTowerCap) return true;
   const kind = 'build' in action ? action.build : action.upgrade;
   if (!game.owns(kind)) return true;
   if ('build' in action) {
     if (game.gold < game.costOf(action.build)) return false;
-    const spot = bestSpot(game, action.build);
+    const spot = bestSpot(game, action.build, false, undefined, weather);
     return !!spot && typeof game.build(action.build, spot.x, spot.z) !== 'string';
   }
   const candidates = game.towers.filter((t) => t.kind === action.upgrade && game.nextUpgrade(t, action.branch));
@@ -50,16 +75,16 @@ function attempt(game: Game, action: Action): boolean {
   return game.upgrade(tower.id, action.branch);
 }
 
-export function autoplay(level: LevelSpec | Game, plan: Action[]) {
+export function autoplay(level: LevelSpec | Game, plan: Action[], weather = false) {
   const game = level instanceof Game ? level : new Game(level);
   const queue = [...plan];
   const livesAfterWave: number[] = [];
   while (!game.over && game.nextWave) {
-    while (queue.length && attempt(game, queue[0])) queue.shift();
+    while (queue.length && attempt(game, queue[0], weather)) queue.shift();
     game.startWave();
     for (let t = 0; t < 600 && !game.over && game.outstandingEnemies > 0; t += 0.05) {
       game.update(0.05);
-      if (queue.length && attempt(game, queue[0])) queue.shift();
+      if (queue.length && attempt(game, queue[0], weather)) queue.shift();
     }
     livesAfterWave.push(game.lives);
     if (process.env.DEBUG_BALANCE) {
@@ -132,6 +157,7 @@ export interface Strategy {
   vow?: VowId;
   levy?: boolean;
   reserve?: number;
+  weather?: boolean;
 }
 
 export interface BattleLog {
@@ -139,6 +165,10 @@ export interface BattleLog {
   won: boolean;
   boonGains: GameStats['boonGains'];
   honours: GameStats['honours'];
+  sallied: boolean;
+  sallyKills: number;
+  night: GameStats['night'];
+  nightLeaks: number;
 }
 
 export interface RunResult {
@@ -221,43 +251,80 @@ function preferred(run: RunState, strategy: Strategy, indices: number[]): number
   return indices.sort((a, b) => strategy.rank(run.offer[a], run) - strategy.rank(run.offer[b], run))[0];
 }
 
-function placeVeteran(game: Game) {
+function placeVeteran(game: Game, weather = false) {
   if (!game.veteran) return;
-  const spot = bestSpot(game, game.veteran.kind, true, game.veteranStats()!);
+  const spot = bestSpot(game, game.veteran.kind, true, game.veteranStats()!, weather);
   if (spot) game.placeVeteran(spot.x, spot.z);
 }
 
-export function playRun(seed: number, strategy: Strategy): RunResult {
-  const plan = strategy.plan ?? steadyPlan;
-  let run: RunState = newRun(seed);
+function takeOpenings(run: RunState, strategy: Strategy): RunState {
   while (run.status === 'opening') {
     const open = run.offer.map((_, i) => i).filter((i) => !openingTaken(run, run.offer[i]));
     const next = takeOpening(run, preferred(run, strategy, open));
     if (next === run) break;
     run = next;
   }
+  return run;
+}
+
+export function rewardStep(run: RunState, strategy: Strategy): { run: RunState; bought: number } {
+  if (strategy.vow) run = swearVow(run, strategy.vow);
+  return shopWithPreference(takeFree(run, preferred(run, strategy, run.offer.map((_, i) => i))), strategy);
+}
+
+export function marketRun(seed: number, strategy: Strategy): RunState {
+  let run = takeOpenings(newRun(seed), strategy);
+  for (let battle = 1; battle < RUN_LENGTH; battle++) run = marchOn(rewardStep(finishBattle(run, true, run.lives), strategy).run);
+  return run;
+}
+
+function battleLog(game: Game): BattleLog {
+  const { boonGains, honours, lastStand, night, leaksByWave } = game.stats;
+  const nightLeaks = leaksByWave.reduce((sum, lost, i) => (game.day && game.partOf(i + 1) === 'night' ? sum + (lost ?? 0) : sum), 0);
+  return {
+    level: game.level.id,
+    won: game.phase === 'won',
+    boonGains: { ...boonGains },
+    honours: { ...honours },
+    sallied: lastStand !== null,
+    sallyKills: lastStand?.kills ?? 0,
+    night: { ...night },
+    nightLeaks,
+  };
+}
+
+export function playRun(seed: number, strategy: Strategy): RunResult {
+  const plan = strategy.plan ?? steadyPlan;
+  let run = takeOpenings(newRun(seed), strategy);
   const livesAfterBattle: number[] = [];
   const crownsEarned: number[] = [];
   const battles: BattleLog[] = [];
   let purchases = 0;
   while (run.status === 'battle') {
     const game = new Game(levelFor(run), loadoutFor(run));
-    placeVeteran(game);
+    placeVeteran(game, strategy.weather);
     if (strategy.levy) while (game.canLevy()) game.levy();
-    autoplay(game, plan(run));
-    const won = game.phase === 'won';
-    battles.push({ level: game.level.id, won, boonGains: { ...game.stats.boonGains }, honours: { ...game.stats.honours } });
-    if (process.env.DEBUG_BALANCE) console.log(`run ${seed} ${game.level.id}: ${won ? 'won' : 'lost'} gains ${JSON.stringify(game.stats.boonGains)} honours ${JSON.stringify(game.stats.honours)}`);
-    run = finishBattle(run, won, game.lives, game.stats.earlyCalls, notesFrom(game));
+    autoplay(game, plan(run), strategy.weather);
+    const log = battleLog(game);
+    battles.push(log);
+    if (process.env.DEBUG_BALANCE) {
+      const { level, won, boonGains, honours, sallied, sallyKills, night, nightLeaks } = log;
+      const keepAndNight = `sallied ${sallied} sally kills ${sallyKills} night ${JSON.stringify(night)} night leaks ${nightLeaks}`;
+      console.log(`run ${seed} ${level}: ${won ? 'won' : 'lost'} gains ${JSON.stringify(boonGains)} honours ${JSON.stringify(honours)} ${keepAndNight}`);
+    }
+    run = finishBattle(run, log.won, game.lives, game.stats.earlyCalls, notesFrom(game));
     livesAfterBattle.push(run.lives);
     if (run.earned) crownsEarned.push(run.earned.total);
     if (run.status !== 'reward') break;
-    if (strategy.vow) run = swearVow(run, strategy.vow);
-    const shopped = shopWithPreference(takeFree(run, preferred(run, strategy, run.offer.map((_, i) => i))), strategy);
+    const shopped = rewardStep(run, strategy);
     purchases += shopped.bought;
     run = marchOn(shopped.run);
   }
   return { run, livesAfterBattle, crownsEarned, purchases, battles };
+}
+
+export function unsalliedLosses(results: readonly RunResult[]): number[] {
+  return results.filter((r) => r.run.status === 'lost' && !r.battles.some((b) => b.sallied)).map((r) => r.run.seed);
 }
 
 export const BALANCE_SEEDS = Array.from({ length: 16 }, (_, i) => 2000 + i);
@@ -274,6 +341,11 @@ export function playSeeds(name: string, strategy: Strategy): { results: RunResul
   const purchases = results.reduce((n, r) => n + r.purchases, 0);
   const perWin = earned.length ? (earned.reduce((a, b) => a + b, 0) / earned.length).toFixed(1) : '0';
   const perScreen = screens ? (purchases / screens).toFixed(2) : '0';
+  const battles = results.flatMap((r) => r.battles);
+  const sallied = results.filter((r) => r.battles.some((b) => b.sallied)).length;
+  const sallyKills = battles.reduce((n, b) => n + b.sallyKills, 0);
+  const nightLeaks = battles.reduce((n, b) => n + b.nightLeaks, 0);
   console.log(`${name}: runs won ${wins} of ${results.length}, crowns per win ${perWin}, purchases per reward screen ${perScreen}`);
+  console.log(`${name}: sallied ${sallied} of ${results.length}, sally kills ${sallyKills}, night leaks ${nightLeaks}`);
   return { results, wins };
 }

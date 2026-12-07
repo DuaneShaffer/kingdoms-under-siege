@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { TOWERS } from '../data/towers';
 import type { EnemyKind, ProjectileKind } from '../data/types';
 import type { Enemy, Projectile, Tower } from '../sim/entities';
 import { armsOf, liveryOf } from '../heraldry/arms';
-import { reachOf, type Game } from '../sim/game';
+import { baseReachOf, reachOf, type Game } from '../sim/game';
 import {
   clamp01,
   easeInBack,
@@ -29,6 +30,7 @@ import {
   type TowerModel,
   type TowerLivery,
 } from './models';
+import { DASHED_OPACITY, dashedRing } from './ghost';
 import { EnemyOverlays } from './overlays';
 import * as C from './palette';
 
@@ -101,6 +103,7 @@ interface TowerView {
   boostRing: THREE.Mesh | null;
   aura: AuraPulse | null;
   top: number;
+  tint: number;
 }
 
 interface RetiringView {
@@ -125,6 +128,12 @@ interface TargetArea {
   radius: number;
 }
 
+interface LightSpot {
+  x: number;
+  z: number;
+  reach: number;
+}
+
 interface Gait {
   bob: number;
   roll: number;
@@ -142,6 +151,12 @@ const HEAL_GLOW = new THREE.Color(0x6cff4a);
 const AIM_TINT = new THREE.Color(0xffb38a);
 const WHITE = new THREE.Color(0xffffff);
 const SELECTED_LIFT = 0x2a2418;
+const LIT_TINT = 0x3a2410;
+const LIT_FROM = 0.3;
+const PREVIEW_PULSE = 5;
+const NIGHT_RIM = 0x1a2034;
+const NIGHT_RIM_STRENGTH = 0.6;
+const MOON_GREY = 0xaab5cd;
 const CREAM = 0xfff3d0;
 const VOLLEY_COLOR = 0xff7a45;
 const MARK_TINT = new THREE.Color(C.OR);
@@ -217,9 +232,13 @@ export class EntityViews {
   private markAim: number | null = null;
   private markShown = false;
   private targeted: TargetArea | null = null;
-  private lifted: TowerModel | null = null;
+  private lifted: TowerView | null = null;
   private time = 0;
   private enemyShadows = true;
+  private nightness = 0;
+  private readonly rim = new THREE.Color(0, 0, 0);
+  private lightPreview: LightSpot | null = null;
+  private readonly tintColor = new THREE.Color();
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, game: Game) {
     this.scene = scene;
@@ -311,6 +330,16 @@ export class EntityViews {
     this.targeted = area;
   }
 
+  setNight(nightness: number): void {
+    if (nightness === this.nightness) return;
+    this.nightness = nightness;
+    this.rim.setHex(NIGHT_RIM).multiplyScalar(NIGHT_RIM_STRENGTH * nightness);
+  }
+
+  setLightPreview(spot: LightSpot | null): void {
+    this.lightPreview = spot;
+  }
+
   setMarkAim(enemyId: number | null): void {
     this.markAim = enemyId;
   }
@@ -350,10 +379,10 @@ export class EntityViews {
     this.syncProjectiles(simDt);
 
     const selected = selectedTowerId === null ? undefined : this.game.findTower(selectedTowerId);
-    this.selection.show(selected ?? null, this.time);
+    this.selection.show(selected ?? null, this.time, this.game);
     const hovered = hoverTowerId === null || hoverTowerId === selectedTowerId ? undefined : this.game.findTower(hoverTowerId);
-    this.hover.show(hovered ?? null);
-    this.setLift(selectedTowerId === null ? null : (this.towers.get(selectedTowerId)?.model ?? null));
+    this.hover.show(hovered ?? null, this.game);
+    this.setLift(selectedTowerId === null ? null : (this.towers.get(selectedTowerId) ?? null));
     this.updatePips(selectedTowerId);
 
     const next = this.game.nextWave;
@@ -483,10 +512,10 @@ export class EntityViews {
     const flash = view.flash * view.flash;
     view.model.materials.forEach((m, i) => {
       m.color.copy(view.baseColors[i]);
-      m.emissive.setRGB(0, 0, 0);
+      m.emissive.copy(this.rim);
       if (slow > 0) {
         m.color.lerp(ICE, 0.35 * slow);
-        m.emissive.copy(SLOW_TINT).multiplyScalar(0.12 + 0.25 * slow);
+        m.emissive.copy(SLOW_TINT).multiplyScalar(0.12 + 0.25 * slow).add(this.rim);
       }
       if (frozen) m.emissive.lerp(WHITE, FROZEN_GLOW);
       if (view.heal > 0) m.emissive.lerp(HEAL_GLOW, 0.45 * view.heal);
@@ -643,6 +672,7 @@ export class EntityViews {
       boostRing: null,
       aura: tower.kind === 'banner' && tower.stats.aura ? this.createAura() : null,
       top,
+      tint: 0,
     };
     this.towers.set(tower.id, view);
     return view;
@@ -665,6 +695,7 @@ export class EntityViews {
     if (view.charge) view.charge.position.z = 0.01 + bannerWave(view.charge.position.y, this.time, tower.id);
     if (view.aura) this.pulseAura(view, view.aura, tower, realDt);
     this.updateBoost(view, tower);
+    this.updateTint(view, tower);
 
     let sx = 1;
     let sy = 1;
@@ -826,11 +857,27 @@ export class EntityViews {
     });
   }
 
-  private setLift(model: TowerModel | null): void {
-    if (model === this.lifted) return;
-    if (this.lifted) setEmissive(this.lifted, 0);
-    if (model) setEmissive(model, SELECTED_LIFT);
-    this.lifted = model;
+  private setLift(view: TowerView | null): void {
+    if (view === this.lifted) return;
+    if (this.lifted) setEmissive(this.lifted.model, this.lifted.tint);
+    if (view) setEmissive(view.model, SELECTED_LIFT);
+    this.lifted = view;
+  }
+
+  private updateTint(view: TowerView, tower: Tower): void {
+    const tint = this.tintOf(tower);
+    if (tint === view.tint) return;
+    view.tint = tint;
+    if (view !== this.lifted) setEmissive(view.model, tint);
+  }
+
+  private tintOf(tower: Tower): number {
+    if (this.nightness <= LIT_FROM || !TOWERS[tower.kind].projectile) return 0;
+    if (!tower.dark) return LIT_TINT;
+    const spot = this.lightPreview;
+    if (!spot || Math.hypot(tower.x - spot.x, tower.z - spot.z) > spot.reach) return 0;
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * PREVIEW_PULSE);
+    return this.tintColor.setHex(LIT_TINT).multiplyScalar(reducedMotion.matches ? 1 : pulse).getHex();
   }
 
   private removeTowerExtras(view: TowerView): void {
@@ -848,7 +895,7 @@ export class EntityViews {
   }
 
   private disposeTowerModel(model: TowerModel): void {
-    if (model === this.lifted) this.lifted = null;
+    if (model === this.lifted?.model) this.lifted = null;
     this.scene.remove(model.root);
     disposeMaterials(model.root);
   }
@@ -1078,25 +1125,67 @@ function flatMesh(geometry: THREE.BufferGeometry, color: number, opacity: number
 class RangeRing {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private readonly width: number;
-  private range = 0;
+  private readonly dashed: boolean;
+  private readonly cache = new Map<number, THREE.BufferGeometry>();
 
-  constructor(width: number, color: number, opacity: number) {
+  constructor(width: number, color: number, opacity: number, dashed = false) {
     this.width = width;
+    this.dashed = dashed;
     this.mesh = flatMesh(new THREE.RingGeometry(0.9, 1, 8), color, opacity);
   }
 
   setRange(range: number): void {
-    if (range === this.range) return;
-    this.range = range;
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = new THREE.RingGeometry(range - this.width, range, 128);
+    let geometry = this.cache.get(range);
+    if (!geometry) {
+      geometry = this.dashed ? dashedRing(range - this.width, range) : new THREE.RingGeometry(range - this.width, range, 128);
+      this.cache.set(range, geometry);
+      if (this.cache.size > RANGE_CACHE) this.evictExcept(geometry);
+    }
+    this.mesh.geometry = geometry;
+  }
+
+  private evictExcept(keep: THREE.BufferGeometry): void {
+    for (const [range, geometry] of this.cache) {
+      if (geometry === keep || geometry === this.mesh.geometry) continue;
+      geometry.dispose();
+      this.cache.delete(range);
+      return;
+    }
+  }
+}
+
+const RANGE_CACHE = 4;
+
+class ReachRings {
+  readonly edge: RangeRing;
+  readonly lost: RangeRing;
+
+  constructor(width: number, opacity: number, lostOpacity: number) {
+    this.edge = new RangeRing(width, CREAM, opacity);
+    this.lost = new RangeRing(width * 0.6, MOON_GREY, lostOpacity, true);
+  }
+
+  place(tower: Tower, game: Game, color: number): number {
+    const range = reachOf(tower);
+    const centre = game.reachCentre(tower);
+    this.edge.setRange(range);
+    this.edge.mesh.position.set(centre.x - tower.x, this.edge.mesh.position.y, centre.z - tower.z);
+    this.edge.mesh.material.color.setHex(tower.dark ? MOON_GREY : color);
+    this.lost.mesh.visible = tower.dark;
+    if (tower.dark) {
+      const full = baseReachOf(tower);
+      const drift = game.driftAt(tower.kind, full);
+      this.lost.setRange(full);
+      this.lost.mesh.position.set(drift.x, this.lost.mesh.position.y, drift.z);
+    }
+    return range;
   }
 }
 
 class SelectionMarker {
   readonly root = new THREE.Group();
   private readonly disc: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  private readonly edge = new RangeRing(0.07, CREAM, 0.9);
+  private readonly rings = new ReachRings(0.07, 0.9, DASHED_OPACITY);
   private readonly brackets: THREE.Mesh;
 
   constructor() {
@@ -1105,47 +1194,48 @@ class SelectionMarker {
     const base = flatMesh(new THREE.RingGeometry(0.72, 0.8, 48), CREAM, 0.95);
     const arcs = [0, 1, 2, 3].map((k) => new THREE.RingGeometry(0.84, 0.9, 6, 1, (k * Math.PI) / 2 - Math.PI / 12, Math.PI / 6));
     this.brackets = flatMesh(mergeGeometries(arcs), CREAM, 0.95);
-    this.edge.mesh.position.y = 0.004;
+    this.rings.edge.mesh.position.y = 0.004;
+    this.rings.lost.mesh.position.y = 0.004;
     base.position.y = 0.008;
     this.brackets.position.y = 0.008;
-    this.root.add(this.disc, this.edge.mesh, base, this.brackets);
+    this.root.add(this.disc, this.rings.edge.mesh, this.rings.lost.mesh, base, this.brackets);
     this.root.position.y = 0.03;
     this.root.visible = false;
   }
 
-  show(tower: Tower | null, time: number): void {
+  show(tower: Tower | null, time: number, game: Game): void {
     this.root.visible = !!tower;
     if (!tower) return;
     this.root.position.x = tower.x;
     this.root.position.z = tower.z;
-    const range = reachOf(tower);
-    this.edge.setRange(range);
-    this.disc.scale.setScalar(range);
     const color = tower.kind === 'banner' ? C.OR : CREAM;
-    this.edge.mesh.material.color.setHex(color);
-    this.disc.material.color.setHex(color);
+    const range = this.rings.place(tower, game, color);
+    this.disc.scale.setScalar(range);
+    this.disc.position.x = this.rings.edge.mesh.position.x;
+    this.disc.position.z = this.rings.edge.mesh.position.z;
+    this.disc.material.color.setHex(tower.dark ? MOON_GREY : color);
     this.brackets.rotation.z = time * 0.6;
   }
 }
 
 class HoverMarker {
   readonly root = new THREE.Group();
-  private readonly edge = new RangeRing(0.05, CREAM, 0.4);
+  private readonly rings = new ReachRings(0.05, 0.4, DASHED_OPACITY * 0.6);
 
   constructor() {
     const base = flatMesh(new THREE.RingGeometry(0.72, 0.78, 48), CREAM, 0.5);
     base.position.y = 0.004;
-    this.root.add(this.edge.mesh, base);
+    this.root.add(this.rings.edge.mesh, this.rings.lost.mesh, base);
     this.root.position.y = 0.028;
     this.root.visible = false;
   }
 
-  show(tower: Tower | null): void {
+  show(tower: Tower | null, game: Game): void {
     this.root.visible = !!tower;
     if (!tower) return;
     this.root.position.x = tower.x;
     this.root.position.z = tower.z;
-    this.edge.setRange(reachOf(tower));
+    this.rings.place(tower, game, CREAM);
   }
 }
 

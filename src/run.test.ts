@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { BOON_IDS, BOONS } from './data/boons';
+import { ONE_DAY, WIND_TURN_WAVE } from './data/day';
+import { TOWER_ORDER } from './data/towers';
 import type { TowerKind } from './data/types';
+import { BALANCE_SEEDS } from './sim/bots';
 import type { TowerRecord } from './sim/entities';
 import {
   type BattleNotes,
@@ -8,9 +11,11 @@ import {
   buy,
   canBuy,
   canReroll,
+  dayFor,
   earningsFor,
   enlistVeteran,
   finishBattle,
+  livesGainedAtReward,
   loadoutFor,
   marchOn,
   newRun,
@@ -68,6 +73,21 @@ describe('runs', () => {
     expect(['tower', 'ability']).toContain(run.offer[0].type);
     expect(run.freeTaken).toBe(false);
     expect(loadoutFor(run).lives).toBe(13);
+  });
+
+  it('offers a locked tower before any ability', () => {
+    for (const seed of BALANCE_SEEDS) {
+      const opened = newRun(seed);
+      const run = finishBattle(opened.status === 'opening' ? takeOpening(opened, 0) : opened, true, 20);
+      expect(run.offer[0].type, String(seed)).toBe('tower');
+    }
+  });
+
+  it('offers abilities once every tower is owned', () => {
+    for (const seed of BALANCE_SEEDS) {
+      const run = finishBattle({ ...takeOpening(newRun(seed), 0), towers: [...TOWER_ORDER] }, true, 20);
+      expect(run.offer[0].type, String(seed)).toBe('ability');
+    }
   });
 
   it('stock a priced shop that never repeats the free offer and keeps Mended Walls on the shelf', () => {
@@ -495,5 +515,101 @@ describe('saved runs from stage 2', () => {
     expect(restoreRun({ ...run, veteran: 'bombard' })!.veteran).toBeNull();
     const { enlisted: _e, ...unmarked } = vet;
     expect(restoreRun({ ...run, veteran: unmarked })!.veteran).toEqual({ ...vet, enlisted: true });
+  });
+});
+
+describe('Last Stand across a run', () => {
+  const sallied: BattleNotes = { ...NO_NOTES, lastStand: true };
+
+  it('start with the garrison ready', () => {
+    expect(newRun(1).lastStandSpent).toBe(false);
+    expect(loadoutFor(newRun(1)).lastStandSpent).toBe(false);
+  });
+
+  it('remember a sally for the rest of the run', () => {
+    const won = finishBattle({ ...newRun(4), status: 'battle', offer: [] }, true, 5, 0, sallied);
+    expect(won.lastStandSpent).toBe(true);
+    const marched = marchOn(takeFree(won, 0));
+    expect(marched.lastStandSpent).toBe(true);
+    expect(loadoutFor(marched).lastStandSpent).toBe(true);
+    expect(finishBattle(marched, true, 5).lastStandSpent).toBe(true);
+    expect(finishBattle({ ...newRun(4), status: 'battle', offer: [] }, false, 0, 0, sallied).lastStandSpent).toBe(true);
+  });
+
+  it('keep the garrison ready when nothing sallied', () => {
+    const run = winThrough({ ...newRun(4), status: 'battle', offer: [] }, 2);
+    expect(run.lastStandSpent).toBe(false);
+    expect(finishBattle(run, false, 0).lastStandSpent).toBe(false);
+  });
+});
+
+describe('saved runs from before Last Stand', () => {
+  const battle: RunState = { ...newRun(15), status: 'battle', offer: [] };
+  const withoutGarrison = (run: RunState, version: number) => {
+    const { lastStandSpent: _l, ...rest } = run;
+    return JSON.parse(JSON.stringify({ ...rest, version }));
+  };
+
+  it('upgrade a version 3 save with the garrison ready, and round-trip it', () => {
+    const run = restoreRun(withoutGarrison(winThrough(battle, 1), 3))!;
+    expect(run).toEqual(winThrough(battle, 1));
+    expect(run.lastStandSpent).toBe(false);
+    expect(restoreRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+  });
+
+  it('restore a version 4 save written before Last Stand with the garrison ready', () => {
+    const saved = withoutGarrison(battle, 4);
+    expect('lastStandSpent' in saved).toBe(false);
+    expect(restoreRun(saved)).toEqual(battle);
+  });
+
+  it('treat a malformed lastStandSpent as ready', () => {
+    expect(restoreRun({ ...battle, lastStandSpent: 'yes' })!.lastStandSpent).toBe(false);
+    expect(restoreRun({ ...battle, lastStandSpent: true })!.lastStandSpent).toBe(true);
+  });
+});
+
+describe('lives on the reward screen', () => {
+  it('count lives bought on this reward screen', () => {
+    const run = atReward({ offer: [walls, frost, fletchers], shop: [item(walls)], crowns: 10 });
+    const both = buy(takeFree(run, 0), 0);
+    expect(livesGainedAtReward(both)).toBe(10);
+    expect(livesGainedAtReward(run)).toBe(0);
+    expect(livesGainedAtReward(takeFree(run, 1))).toBe(0);
+    expect(livesGainedAtReward(marchOn(both))).toBe(0);
+  });
+});
+
+describe('the day of each battle', () => {
+  it('dayFor is fixed by seed and battle and draws on its own stream', () => {
+    expect(dayFor({ seed: 9, battle: 2 })).toEqual(dayFor({ seed: 9, battle: 2 }));
+    for (let seed = 0; seed < 40; seed++) {
+      for (let battle = 0; battle < RUN_LENGTH; battle++) {
+        const { parts, winds, turnAt } = dayFor({ seed, battle });
+        expect(parts).toBe(ONE_DAY);
+        expect(turnAt).toBe(WIND_TURN_WAVE);
+        for (const w of winds) expect(Number.isInteger(w) && w >= 0 && w < 8).toBe(true);
+        expect([3, 4, 5]).toContain((winds[1] - winds[0] + 8) % 8);
+      }
+    }
+    expect(dayFor(takeOpening(newRun(7), 0))).toEqual(dayFor(newRun(7)));
+  });
+
+  it('every quarter of the compass blows somewhere in the balance seeds', () => {
+    const first = new Set<number>();
+    for (let seed = 2000; seed < 2016; seed++) for (let battle = 0; battle < RUN_LENGTH; battle++) first.add(dayFor({ seed, battle }).winds[0]);
+    expect(first.size).toBeGreaterThanOrEqual(6);
+  });
+
+  it('loadoutFor carries the day and the garrison in every status', () => {
+    const opening = newRun(8);
+    const battle = takeOpening(opening, 0);
+    const reward = finishBattle(battle, true, 20, 0, { ...NO_NOTES, lastStand: true });
+    for (const run of [opening, battle, reward]) {
+      const loadout = loadoutFor(run);
+      expect(loadout.day).toEqual(dayFor(run));
+      expect(loadout.lastStandSpent).toBe(run.lastStandSpent);
+    }
+    expect(loadoutFor(reward).lastStandSpent).toBe(true);
   });
 });

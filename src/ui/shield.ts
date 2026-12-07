@@ -77,6 +77,24 @@ function defaultLabel(arms: Arms, blazon: string): string {
   return `Your arms: ${blazon}.${names.length ? ` Boons: ${names.join(', ')}.` : ''}`;
 }
 
+export function panelArms(arms: Arms, medals: string): { shield: string; medals: string } {
+  let stops = 0;
+  const stop = () => `tabindex="${stops++ === 0 ? 0 : -1}" aria-describedby="boon-keys"`;
+  const shield = shieldSvg(arms, { size: 'panel', titles: false })
+    .replace('role="img"', 'role="group"')
+    .replace(/ data-boon="([^"]+)"/g, (_, id: string) => ` ${stop()} role="img" aria-label="${escapeSvgText(BOONS[id] ? `${BOONS[id].name}: ${BOONS[id].description}` : id)}" data-boon="${id}"`);
+  return { shield, medals: medals.replaceAll('<svg class="medal"', () => `<svg class="medal" ${stop()}`) };
+}
+
+const ROVING_STEPS: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+export function rovingTarget(key: string, index: number, count: number): number | null {
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  const step = ROVING_STEPS[key];
+  return step === undefined ? null : Math.max(0, Math.min(count - 1, index + step));
+}
+
 export function medalsSvg(honours: readonly HonourKind[], livery: Livery | null): string {
   const colour = hex(livery?.colour ?? 'azure');
   const metal = hex(livery?.metal ?? 'or');

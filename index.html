@@ -50,6 +50,10 @@
             <dt><svg class="icon" aria-hidden="true"><use href="#i-swords"/></svg><span class="stat__label">Wave</span></dt>
             <dd><span id="wave">0</span><small id="wave-total">of 10</small><small id="wave-left" class="stat__left"></small></dd>
           </div>
+          <div class="stat stat--sky" id="sky-stat" hidden>
+            <dt class="visually-hidden">Sky</dt>
+            <dd><button id="sky" class="sky" type="button"><span class="sky__dial" aria-hidden="true"><svg class="icon sky__part"><use href="#i-morning"/></svg><span class="sky__vane"><svg class="icon"><use href="#i-vane"/></svg></span></span><span class="sky__words"></span></button></dd>
+          </div>
         </dl>
         <div class="pennant__tools" role="group" aria-label="Game controls">
           <button id="speed-cycle" class="tool tool--speed" type="button" aria-label="Game speed 1×">1×</button>
@@ -61,7 +65,10 @@
       <div class="sidebar">
         <section class="council panel" aria-labelledby="wave-heading">
           <h2 id="wave-heading">The first wave gathers</h2>
-          <p id="vow-status" class="vow" hidden></p>
+          <div class="omens">
+            <p id="vow-status" class="vow" hidden></p>
+            <p id="night-status" class="night" hidden></p>
+          </div>
           <ol id="herald" class="herald" aria-label="Every wave in this battle"></ol>
           <div id="wave-call" class="call">
             <ul id="wave-preview" class="muster"></ul>
@@ -94,6 +101,7 @@
         <h2 id="boons-heading">Your arms</h2>
         <div id="boon-arms" class="boons__arms"></div>
         <div id="boon-medals" class="medals"></div>
+        <span id="boon-keys" class="visually-hidden">Arrow keys move between your boons and Honours.</span>
         <p id="boon-caption" class="boons__caption"></p>
         <p id="boon-readout" class="boons__readout" hidden></p>
       </aside>
@@ -191,10 +199,19 @@
               <button id="menu-sound" class="setting" type="button" aria-pressed="true">
                 <span class="setting__name">Sound</span><span class="setting__state" aria-hidden="true">On</span><kbd>M</kbd>
               </button>
+              <div id="menu-ambience" class="setting setting--choice" role="radiogroup" aria-labelledby="menu-ambience-name">
+                <span id="menu-ambience-name" class="setting__name">Ambience</span>
+                <span class="choice"><button type="button" role="radio" aria-checked="true" data-ambience="full">Full</button><span class="choice__dot" aria-hidden="true">·</span><button type="button" role="radio" aria-checked="false" tabindex="-1" data-ambience="soft">Soft</button><span class="choice__dot" aria-hidden="true">·</span><button type="button" role="radio" aria-checked="false" tabindex="-1" data-ambience="off">Off</button></span>
+              </div>
+              <p id="menu-ambience-note" class="setting__note" hidden>Turn Sound on to hear it.</p>
               <button id="menu-shake" class="setting" type="button" aria-pressed="true">
                 <span class="setting__name">Screen shake</span><span class="setting__state" aria-hidden="true">On</span>
               </button>
               <p id="menu-shake-note" class="setting__note" hidden>Off while your device is set to reduce motion.</p>
+              <button id="menu-nights" class="setting" type="button" aria-pressed="false" aria-describedby="menu-nights-note">
+                <span class="setting__name">Brighter nights</span><span class="setting__state" aria-hidden="true">Off</span>
+              </button>
+              <p id="menu-nights-note" class="setting__note">Keeps the field lit like dusk. The rules stay the same.</p>
               <button id="menu-autostart" class="setting" type="button" aria-pressed="false">
                 <span class="setting__name">Auto-start waves</span><span class="setting__state" aria-hidden="true">Off</span>
               </button>

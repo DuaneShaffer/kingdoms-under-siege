@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { ONE_DAY } from '../data/day';
 import { LEVEL_1 } from '../data/level1';
 import { LEVEL_2 } from '../data/level2';
 import { LEVEL_3 } from '../data/level3';
-import type { LevelSpec } from '../data/types';
-import { type Action, autoplay, BALANCE_BAND, boonsFirst, competent, competentWithSupport, playSeeds, type Strategy, unlocksFirst } from './bots';
+import type { DaySpec, LevelSpec } from '../data/types';
+import { type Action, autoplay, BALANCE_BAND, boonsFirst, competent, competentWithSupport, playSeeds, type Strategy, unlocksFirst, unsalliedLosses } from './bots';
+import { Game } from './game';
+import { FULL_LOADOUT } from './loadout';
 
 const halfhearted = competent.slice(0, 10);
 const careless: Action[] = [{ build: 'watchtower' }, { build: 'watchtower' }, { build: 'watchtower' }];
@@ -44,13 +47,25 @@ describe.each([LEVEL_2, LEVEL_3])('$name balance', (level) => {
   });
 });
 
+describe.each([LEVEL_1, LEVEL_2, LEVEL_3])('$name through one day', (level) => {
+  it('can still be won by its sensible build from morning to night', () => {
+    const day: DaySpec = { parts: ONE_DAY, winds: [6, 2], turnAt: 6 };
+    const plan = level === LEVEL_1 ? competent : competentWithSupport;
+    const { game, livesAfterWave } = autoplay(new Game(level, { ...FULL_LOADOUT, day }), plan);
+    const { darkSeconds, towerSeconds } = game.stats.night;
+    console.log(`${level.id} through one day: lives after each wave ${livesAfterWave.join(' ')}, dark ${darkSeconds.toFixed(1)} of ${towerSeconds.toFixed(1)} tower-seconds`);
+    expect(game.phase).toBe('won');
+  });
+});
+
 describe('runs', () => {
   it.each([
     ['new towers', { rank: unlocksFirst }],
     ['boons', { rank: boonsFirst }],
   ] as [string, Strategy][])('are a coin flip for a steady builder who prefers %s and never uses abilities', (name, strategy) => {
-    const { wins } = playSeeds(name, strategy);
+    const { results, wins } = playSeeds(name, strategy);
     expect(wins).toBeGreaterThanOrEqual(BALANCE_BAND.min);
     expect(wins).toBeLessThanOrEqual(BALANCE_BAND.max);
+    expect(unsalliedLosses(results)).toEqual([]);
   }, 300_000);
 });

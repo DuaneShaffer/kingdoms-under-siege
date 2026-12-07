@@ -7,6 +7,8 @@ import type { GameStats, TowerRecord } from './sim/entities';
 
 const seed = wordsToSeed('Amber-Heron-Ford')!;
 
+const emptyTally = () => ({ raw: 0, rawIntoArmor: 0, absorbed: 0 });
+
 function statsWith(...records: Partial<TowerRecord>[]): GameStats {
   const towers = new Map(records.map((r, i): [number, TowerRecord] => [i + 1, { kind: 'watchtower', branch: null, tier: 0, damage: 0, kills: 0, sold: false, ...r }]));
   return {
@@ -15,7 +17,7 @@ function statsWith(...records: Partial<TowerRecord>[]): GameStats {
     abilityKills: 0,
     leaksByWave: [],
     leaksByKind: {},
-    armor: { arrow: { raw: 0, rawIntoArmor: 0, absorbed: 0 }, shell: { raw: 0, rawIntoArmor: 0, absorbed: 0 }, frost: { raw: 0, rawIntoArmor: 0, absorbed: 0 }, volley: { raw: 0, rawIntoArmor: 0, absorbed: 0 } },
+    armor: { arrow: emptyTally(), shell: emptyTally(), frost: emptyTally(), volley: emptyTally(), sally: emptyTally() },
     arrowArmorByKind: {},
     goldEarned: 0,
     goldSpent: 0,
@@ -23,6 +25,8 @@ function statsWith(...records: Partial<TowerRecord>[]): GameStats {
     boonGains: {},
     honours: { marksman: 0, sapper: 0, winter: 0, steward: 0 },
     peakTowers: 0,
+    lastStand: null,
+    night: { towerSeconds: 0, darkSeconds: 0 },
   };
 }
 

@@ -1,6 +1,10 @@
 import * as THREE from 'three';
+import type { Audio } from '../audio';
 import { BOON_IDS, BOONS } from '../data/boons';
+import { ENEMIES } from '../data/enemies';
 import { HONOUR_ORDER, HONOUR_THRESHOLD, HONOURS } from '../data/honours';
+import type { EnemyKind, Lighting } from '../data/types';
+import { DAY_WORDS } from '../daySpeech';
 import { CHARGE_PATHS, INK } from '../heraldry/art';
 import { armsOf, TINCTURE_HEX } from '../heraldry/arms';
 import type { Game } from '../sim/game';
@@ -16,6 +20,8 @@ export interface DebugHooks {
   winBattle(): void;
   setSpeed(speed: number): void;
   stage(): Stage;
+  audio(): Audio;
+  setRingsAlways(on: boolean): void;
 }
 
 const TONE_MAPPINGS: Record<string, THREE.ToneMapping> = {
@@ -47,6 +53,8 @@ const SLIDERS: LightingSlider[] = [
 ];
 
 const DEBUG_CROWNS = 5;
+const DAYPARTS = Object.keys(DAY_WORDS) as Lighting[];
+const ENEMY_KINDS = Object.keys(ENEMIES) as EnemyKind[];
 const CHARGE_SHEET_SIZES = [16, 36, 124];
 const SAMPLE_ARMS: string[][] = [
   [],
@@ -74,6 +82,23 @@ export function createDebugPanel(hooks: DebugHooks): void {
     <button type="button" data-debug="fast">Run at 6× speed</button>
     <button type="button" data-debug="win">Win this battle</button>
     <button type="button" data-debug="unlock">Unlock all towers and abilities (restarts battle)</button>
+    <h3>Keep and sky</h3>
+    <button type="button" data-debug="lose-one">Lose a life</button>
+    <button type="button" data-debug="lose-four">Lose four</button>
+    <button type="button" data-debug="garrison">Ready the garrison</button>
+    <label>Time of day
+      <select data-daypart style="flex: 1; font: inherit">
+        ${DAYPARTS.map((part) => `<option value="${part}">${DAY_WORDS[part]}</option>`).join('')}
+      </select>
+    </label>
+    <button type="button" data-debug="wind">Turn the wind</button>
+    <label><input type="checkbox" data-rings /> Light rings always</label>
+    <label>Horn
+      <select data-horn style="flex: 1; font: inherit">
+        ${ENEMY_KINDS.map((kind) => `<option value="${kind}">${ENEMIES[kind].name}</option>`).join('')}
+      </select>
+      <button type="button" data-debug="horn">Play</button>
+    </label>
     <h3>Boons</h3>
     <label>Grant boon
       <select data-grant-boon style="flex: 1; font: inherit">
@@ -163,6 +188,21 @@ export function createDebugPanel(hooks: DebugHooks): void {
       case 'unlock':
         hooks.unlockAll();
         break;
+      case 'lose-one':
+        game.debugLoseLives(1);
+        break;
+      case 'lose-four':
+        game.debugLoseLives(4);
+        break;
+      case 'garrison':
+        game.debugReadyLastStand();
+        break;
+      case 'wind':
+        game.debugTurnWind();
+        break;
+      case 'horn':
+        hooks.audio().waveCall(panel.querySelector<HTMLSelectElement>('[data-horn]')!.value as EnemyKind, 0);
+        break;
       case 'grant':
         hooks.grantBoons([panel.querySelector<HTMLSelectElement>('[data-grant-boon]')!.value]);
         break;
@@ -186,6 +226,11 @@ export function createDebugPanel(hooks: DebugHooks): void {
     }
   });
 
+  const daypartSelect = panel.querySelector<HTMLSelectElement>('[data-daypart]')!;
+  daypartSelect.addEventListener('change', () => hooks.game().debugSetDaylight(daypartSelect.value as Lighting));
+  const ringsBox = panel.querySelector<HTMLInputElement>('[data-rings]')!;
+  ringsBox.addEventListener('change', () => hooks.setRingsAlways(ringsBox.checked));
+
   const toneSelect = panel.querySelector<HTMLSelectElement>('[data-tone]')!;
   toneSelect.addEventListener('change', () => {
     hooks.stage().renderer.toneMapping = TONE_MAPPINGS[toneSelect.value];
@@ -203,6 +248,7 @@ export function createDebugPanel(hooks: DebugHooks): void {
   let looping = false;
   const readout = panel.querySelector<HTMLOutputElement>('[data-readout]')!;
   const syncControls = (stage: Stage) => {
+    if (document.activeElement !== daypartSelect) daypartSelect.value = hooks.game().daylight;
     const { calls, triangles } = stage.renderer.info.render;
     readout.textContent = `${calls} calls · ${(triangles / 1000).toFixed(1)}k tris · ${frameMs.toFixed(1)} ms · ${stage.renderer.getPixelRatio().toFixed(2)}x · shadow ${stage.sun.shadow.mapSize.x}`;
     const tone = Object.keys(TONE_MAPPINGS).find((k) => TONE_MAPPINGS[k] === stage.renderer.toneMapping);

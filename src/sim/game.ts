@@ -1,11 +1,14 @@
 import { ABILITY_ORDER } from '../data/abilities';
 import { ALARM_SECONDS, BEACON_HOPS, BEACON_REACH, LONE_RADIUS } from '../data/boons';
+import { CASTLE_REACH, DOWNWIND, NIGHT, WIND } from '../data/day';
 import { ENEMIES, MIN_DAMAGE_FRACTION } from '../data/enemies';
 import { CRATER, MARKSMAN_MULTIPLIER, STEWARD_CAP, WINTER } from '../data/honours';
+import { LAST_STAND } from '../data/keep';
 import { SELL_REFUND_RATE, TOWER_ORDER, TOWERS } from '../data/towers';
 import type {
   AbilityKind,
   AbilitySpec,
+  DaySpec,
   EnemyKind,
   HonourKind,
   KingdomEffect,
@@ -13,6 +16,7 @@ import type {
   TowerEffect,
   TowerStats,
   LevelSpec,
+  Lighting,
   ProjectileKind,
   Slow,
   TargetMode,
@@ -29,6 +33,8 @@ import type {
   Enemy,
   GameEvent,
   GameStats,
+  Light,
+  LightKind,
   MarkClearReason,
   PendingVolley,
   Projectile,
@@ -82,6 +88,9 @@ const GRID = 0.5;
 const HOMING_HIT_DISTANCE = 0.12;
 const FLYER_LANE = 0.6;
 const MIN_FLIGHT_TIME = 0.35;
+const SHARED_GATE = 0.5;
+export const GATE_AT = 0.6;
+export const NO_DRIFT: Vec2 = Object.freeze({ x: 0, z: 0 });
 export const MARK_COOLDOWN = 8;
 export const GLANCE_FRACTION = 1 / 3;
 export const NO_BUFF: Buff = Object.freeze({ damage: 0, rate: 0, range: 0, banners: 0 });
@@ -94,8 +103,13 @@ export function chilled(e: Enemy): boolean {
   return e.slowTimeLeft > 0 || e.frozenTimeLeft > 0;
 }
 
-export function reachOf(t: Tower): number {
+export function baseReachOf(t: Tower): number {
   return round2(t.stats.range * (1 + t.buff.range));
+}
+
+export function reachOf(t: Tower): number {
+  const base = baseReachOf(t);
+  return t.dark ? round2(base * (1 - NIGHT.rangeLoss)) : base;
 }
 
 export interface Inspiration {
@@ -153,6 +167,9 @@ export class Game {
   readonly kingdom: Required<KingdomEffect>;
   readonly rules: Required<RuleEffect>;
   readonly honours: ReadonlySet<HonourKind>;
+  readonly day: DaySpec | null;
+  readonly lights: Light[];
+  private readonly fixedLightCount: number;
   private readonly towerEffects = new Map<TowerKind, Required<TowerEffect>>();
   private readonly abilitySpecs = new Map<AbilityKind, AbilitySpec>();
   private readonly freeBuilds: Set<TowerKind>;
@@ -176,13 +193,17 @@ export class Game {
   markCooldownLeft = 0;
   readonly markCooldown = MARK_COOLDOWN;
   readonly cheats = { invulnerable: false };
+  daylight: Lighting;
+  wind: Vec2 | null = null;
+  windFrom: number | null = null;
+  lastStandReady: boolean;
   readonly stats: GameStats = {
     towers: new Map(),
     abilityDamage: 0,
     abilityKills: 0,
     leaksByWave: [],
     leaksByKind: {},
-    armor: { arrow: emptyTally(), shell: emptyTally(), frost: emptyTally(), volley: emptyTally() },
+    armor: { arrow: emptyTally(), shell: emptyTally(), frost: emptyTally(), volley: emptyTally(), sally: emptyTally() },
     arrowArmorByKind: {},
     goldEarned: 0,
     goldSpent: 0,
@@ -190,6 +211,8 @@ export class Game {
     boonGains: {},
     honours: { marksman: 0, sapper: 0, winter: 0, steward: 0 },
     peakTowers: 0,
+    lastStand: null,
+    night: { towerSeconds: 0, darkSeconds: 0 },
   };
 
   private pendingEvents: GameEvent[] = [];
@@ -199,6 +222,7 @@ export class Game {
   private accumulator = 0;
   private nextId = 1;
   private aurasDirty = false;
+  private lightsDirty = true;
   private spawnCount = 0;
   private readonly random: () => number;
 
@@ -224,6 +248,12 @@ export class Game {
     this.gold = level.startingGold + this.kingdom.startingGold;
     this.lives = loadout.lives ?? level.lives;
     this.random = seededRandom(level.decorSeed + 1);
+    this.day = loadout.day ?? null;
+    this.daylight = level.lighting;
+    this.lights = this.day ? this.fixedLights() : [];
+    this.fixedLightCount = this.lights.length;
+    this.lastStandReady = !loadout.lastStandSpent;
+    this.turnDay(true);
   }
 
   get totalWaves(): number {
@@ -266,8 +296,71 @@ export class Game {
     return this.loadout.maxTowers !== undefined && this.towers.length >= this.loadout.maxTowers;
   }
 
+  get night(): boolean {
+    return this.day !== null && this.daylight === 'night';
+  }
+
+  get dayWave(): number {
+    return Math.max(1, this.phase === 'planning' ? Math.min(this.totalWaves, this.wavesStarted + 1) : this.wavesStarted);
+  }
+
+  partOf(wave: number): Lighting {
+    if (!this.day) return this.level.lighting;
+    const { parts } = this.day;
+    return parts[Math.max(0, Math.min(parts.length - 1, wave - 1))];
+  }
+
+  get windTurnsAt(): number | null {
+    const turnAt = this.day?.turnAt;
+    return turnAt !== undefined && this.dayWave < turnAt && turnAt <= this.totalWaves ? turnAt : null;
+  }
+
+  litBy(x: number, z: number, lasting = false): LightKind | null {
+    const p = { x, z };
+    const count = lasting ? this.fixedLightCount : this.lights.length;
+    for (let i = 0; i < count; i++) {
+      const light = this.lights[i];
+      if (within(light, p, light.reach)) return light.kind;
+    }
+    return this.towers.some((t) => t.stats.aura && within(t, p, NIGHT.lightReach)) ? 'banner' : null;
+  }
+
+  reaches(tower: Tower, enemy: Enemy): boolean {
+    return this.reachTest(tower)(enemy);
+  }
+
+  reachCentre(t: Tower): Vec2 {
+    const drift = this.driftAt(t.kind, reachOf(t));
+    return { x: t.x + drift.x, z: t.z + drift.z };
+  }
+
+  driftAt(kind: TowerKind, reach: number): Vec2 {
+    const wind = this.wind;
+    if (!wind || TOWERS[kind].projectile !== 'arrow') return NO_DRIFT;
+    const push = WIND.reach * reach;
+    return { x: push * wind.x, z: push * wind.z };
+  }
+
+  kindle(kind: 'shell' | 'volley', x: number, z: number, seconds: number): void {
+    if (!this.night) return;
+    const p = { x, z };
+    for (let i = this.fixedLightCount; i < this.lights.length; i++) {
+      const light = this.lights[i];
+      if (light.kind !== kind || !within(light, p, NIGHT.mergeRadius)) continue;
+      light.timeLeft = Math.max(light.timeLeft, seconds);
+      return;
+    }
+    if (this.lights.length - this.fixedLightCount >= NIGHT.cap) this.lights.splice(this.fixedLightCount, 1);
+    this.lights.push({ kind, x, z, reach: NIGHT.lightReach, timeLeft: seconds });
+    this.lightsDirty = true;
+  }
+
   healthMultiplier(wave: number): number {
     return (1 + this.level.healthGrowthPerWave * Math.max(0, wave - 1)) * (1 + THREAT_HEALTH * this.loadout.threat);
+  }
+
+  sallyDamage(): number {
+    return Math.round(LAST_STAND.damage * this.healthMultiplier(Math.max(1, this.wavesStarted)));
   }
 
   routeFor(enemy: Enemy): Route {
@@ -321,6 +414,7 @@ export class Game {
     this.waveRemaining.set(number, spawns.length);
     this.phase = 'wave';
     this.emit({ type: 'waveStarted', wave: number, early, bonus });
+    this.turnDay();
     return true;
   }
 
@@ -344,7 +438,8 @@ export class Game {
   }
 
   rangeAt(kind: TowerKind, x: number, z: number, stats: TowerStats = this.statsFor(kind, TOWERS[kind].stats)): number {
-    return this.standsAlone(kind, { x, z }) ? round2(stats.range * (1 + this.rules.loneRange)) : stats.range;
+    const range = this.standsAlone(kind, { x, z }) ? round2(stats.range * (1 + this.rules.loneRange)) : stats.range;
+    return this.night && TOWERS[kind].projectile && this.litBy(x, z, true) === null ? round2(range * (1 - NIGHT.rangeLoss)) : range;
   }
 
   owns(kind: TowerKind): boolean {
@@ -449,6 +544,7 @@ export class Game {
     this.gain('engineers', refund - Math.floor(tower.invested * SELL_REFUND_RATE));
     this.towers = this.towers.filter((t) => t !== tower);
     this.aurasDirty = true;
+    this.lightsDirty = true;
     this.stats.towers.get(towerId)!.sold = true;
     this.emit({ type: 'towerSold', x: tower.x, z: tower.z, refund });
     return true;
@@ -540,6 +636,23 @@ export class Game {
   debugSkipTo(wave: number): void {
     if (this.phase !== 'planning') return;
     this.wavesStarted = Math.max(0, Math.min(this.totalWaves - 1, wave - 1));
+    this.turnDay();
+  }
+
+  debugSetDaylight(part: Lighting): void {
+    this.changeDaylight(part, this.dayWave);
+  }
+
+  debugTurnWind(): void {
+    if (this.windFrom !== null) this.changeWind((this.windFrom + 4) % DOWNWIND.length, this.dayWave);
+  }
+
+  debugLoseLives(n: number): void {
+    if (!this.over) this.loseLives(n, 'goblin', Math.max(1, this.wavesStarted));
+  }
+
+  debugReadyLastStand(): void {
+    this.lastStandReady = true;
   }
 
   debugWin(): void {
@@ -581,10 +694,12 @@ export class Game {
       targetMode: 'first',
       targetId: null,
       aimHeading: headingOf(this.castle.x - fields.x, this.castle.z - fields.z),
+      dark: false,
       ...fields,
     };
     this.towers.push(tower);
     this.aurasDirty = true;
+    this.lightsDirty = true;
     this.stats.peakTowers = Math.max(this.stats.peakTowers, this.towers.length);
     this.stats.towers.set(tower.id, { kind: tower.kind, branch: tower.branch, tier: tower.tier, damage: 0, kills: 0, sold: false, ...record });
     this.emit({ type: 'towerBuilt', x: tower.x, z: tower.z });
@@ -595,12 +710,47 @@ export class Game {
     return this.rules.loneRange > 0 && TOWERS[kind].projectile !== null && !this.towers.some((o) => o !== self && distance(o, p) <= LONE_RADIUS);
   }
 
+  private fixedLights(): Light[] {
+    const lights: Light[] = [{ kind: 'castle', x: this.castle.x, z: this.castle.z, reach: CASTLE_REACH, timeLeft: Infinity }];
+    for (const route of this.routes) {
+      const gate = route.pointAt(GATE_AT);
+      if (lights.some((l) => l.kind === 'gate' && within(l, gate, SHARED_GATE))) continue;
+      lights.push({ kind: 'gate', x: gate.x, z: gate.z, reach: NIGHT.lightReach, timeLeft: Infinity });
+    }
+    return lights;
+  }
+
+  private turnDay(silent = false): void {
+    const day = this.day;
+    if (!day) return;
+    const wave = this.dayWave;
+    const part = this.partOf(wave);
+    if (part !== this.daylight) this.changeDaylight(part, wave, silent);
+    const from = day.winds[wave >= day.turnAt ? 1 : 0];
+    if (from !== this.windFrom) this.changeWind(from, wave, silent);
+  }
+
+  private changeDaylight(part: Lighting, wave: number, silent = false): void {
+    this.daylight = part;
+    this.lightsDirty = true;
+    if (part !== 'night') for (const tower of this.towers) tower.dark = false;
+    if (!silent) this.emit({ type: 'dayTurned', part, wave });
+  }
+
+  private changeWind(from: number, wave: number, silent = false): void {
+    const [x, z] = DOWNWIND[from];
+    this.windFrom = from;
+    this.wind = { x, z };
+    if (!silent) this.emit({ type: 'windTurned', from, wave });
+  }
+
   private step(dt: number): void {
     this.tickAbilities(dt);
     this.tickMark(dt);
     this.alarmLeft = Math.max(0, this.alarmLeft - dt);
     if (this.phase === 'wave') this.spawnDue(dt);
     if (this.craters.length) this.tickCraters(dt);
+    if (this.day) this.tickLights(dt);
     for (const enemy of this.enemies) this.moveEnemy(enemy, dt);
     for (const enemy of this.enemies) this.healAround(enemy, dt);
     if (this.aurasDirty) this.applyAuras();
@@ -704,6 +854,30 @@ export class Game {
     this.place(enemy);
   }
 
+  private tickLights(dt: number): void {
+    let kept = this.fixedLightCount;
+    for (let i = this.fixedLightCount; i < this.lights.length; i++) {
+      const light = this.lights[i];
+      light.timeLeft -= dt;
+      if (light.timeLeft > 0) this.lights[kept++] = light;
+    }
+    if (kept < this.lights.length) {
+      this.lights.length = kept;
+      this.lightsDirty = true;
+    }
+    if (!this.night) return;
+    if (this.lightsDirty) {
+      this.lightsDirty = false;
+      for (const tower of this.towers) tower.dark = TOWERS[tower.kind].projectile !== null && this.litBy(tower.x, tower.z) === null;
+    }
+    if (this.phase !== 'wave') return;
+    for (const tower of this.towers) {
+      if (!TOWERS[tower.kind].projectile) continue;
+      this.stats.night.towerSeconds += dt;
+      if (tower.dark) this.stats.night.darkSeconds += dt;
+    }
+  }
+
   private tickCraters(dt: number): void {
     this.craters = this.craters.filter((c) => (c.timeLeft -= dt) > 0);
     for (const crater of this.craters) {
@@ -722,17 +896,31 @@ export class Game {
 
   private leak(enemy: Enemy): void {
     enemy.alive = false;
-    const lost = this.cheats.invulnerable ? 0 : enemy.spec.livesCost;
-    this.lives = Math.max(0, this.lives - lost);
-    this.stats.leaksByWave[enemy.wave - 1] = (this.stats.leaksByWave[enemy.wave - 1] ?? 0) + lost;
-    this.stats.leaksByKind[enemy.kind] = (this.stats.leaksByKind[enemy.kind] ?? 0) + lost;
     if (enemy.id === this.markedId) this.clearMark('leaked');
-    this.emit({ type: 'enemyLeaked', livesLost: lost, kind: enemy.kind });
+    this.loseLives(this.cheats.invulnerable ? 0 : enemy.spec.livesCost, enemy.kind, enemy.wave);
+  }
+
+  private loseLives(lost: number, kind: EnemyKind, wave: number): void {
+    this.lives = Math.max(0, this.lives - lost);
+    this.stats.leaksByWave[wave - 1] = (this.stats.leaksByWave[wave - 1] ?? 0) + lost;
+    this.stats.leaksByKind[kind] = (this.stats.leaksByKind[kind] ?? 0) + lost;
+    this.emit({ type: 'enemyLeaked', livesLost: lost, kind, livesLeft: this.lives });
     if (this.lives === 0 && this.phase !== 'lost') {
       this.phase = 'lost';
       this.emit({ type: 'defeat' });
     }
+    if (lost > 0 && !this.over && this.lastStandReady && this.lives <= LAST_STAND.lives) this.sally();
     if (this.rules.alarmRate && !this.over) this.ringBells();
+  }
+
+  // Runs inside the moveEnemy loop: safe only while damage() never splices this.enemies.
+  private sally(): void {
+    this.lastStandReady = false;
+    const struck = this.enemiesWithin(this.castle, LAST_STAND.radius, true);
+    const damage = this.sallyDamage();
+    this.stats.lastStand = { wave: Math.max(1, this.wavesStarted), struck: struck.length, damage: 0, kills: 0 };
+    this.emit({ type: 'lastStand', x: this.castle.x, z: this.castle.z, radius: LAST_STAND.radius, struck: struck.length });
+    for (const enemy of struck) this.damage(enemy, damage, { sally: true }, 'sally');
   }
 
   private ringBells(): void {
@@ -791,18 +979,22 @@ export class Game {
     this.fire(tower, target, projectile);
   }
 
-  private canReach(tower: Tower, enemy: Enemy, reach: number): boolean {
-    return enemy.alive && !(tower.stats.groundOnly && enemy.spec.flying) && within(enemy, tower, reach);
+  private reachTest(tower: Tower): (enemy: Enemy) => boolean {
+    const reach = reachOf(tower);
+    const drift = this.driftAt(tower.kind, reach);
+    const centre = drift === NO_DRIFT ? tower : { x: tower.x + drift.x, z: tower.z + drift.z };
+    const groundOnly = !!tower.stats.groundOnly;
+    return (enemy) => enemy.alive && !(groundOnly && enemy.spec.flying) && within(enemy, centre, reach);
   }
 
   private pickTarget(tower: Tower): Enemy | undefined {
-    const reach = reachOf(tower);
+    const reaches = this.reachTest(tower);
     const marked = this.markedId === null ? undefined : this.findEnemy(this.markedId);
-    if (marked && this.canReach(tower, marked, reach)) return marked;
+    if (marked && reaches(marked)) return marked;
     let best: Enemy | undefined;
     let bestScore = -Infinity;
     for (const enemy of this.enemies) {
-      if (!this.canReach(tower, enemy, reach)) continue;
+      if (!reaches(enemy)) continue;
       const score = targetScore(tower.targetMode, enemy, tower, this.routeFor(enemy).length);
       if (score > bestScore) {
         bestScore = score;
@@ -904,6 +1096,7 @@ export class Game {
   }
 
   private resolveImpact(p: Projectile, direct?: Enemy): void {
+    if (p.kind === 'shell') this.kindle('shell', p.x, p.z, NIGHT.shellSeconds);
     if (p.kind === 'shell' && this.honours.has('sapper')) this.formCrater(p.x, p.z, round2(p.splashRadius * CRATER.radiusScale));
     if (p.splashRadius > 0) {
       this.emit({ type: 'impact', projectile: p.kind, x: p.x, z: p.z, radius: p.splashRadius });
@@ -941,6 +1134,7 @@ export class Game {
       v.timeLeft -= dt;
       if (v.timeLeft > 0) return true;
       this.emit({ type: 'volleyLanded', x: v.x, z: v.z, radius: spec.radius! });
+      this.kindle('volley', v.x, v.z, NIGHT.volleySeconds);
       for (const enemy of this.enemiesWithin(v, spec.radius!, true)) this.damage(enemy, spec.damage!, { ability: 'volley' }, 'volley');
       return false;
     });
@@ -989,9 +1183,12 @@ export class Game {
       const record = this.stats.towers.get(source.tower)!;
       record.damage += dealt;
       if (killed) record.kills++;
-    } else {
+    } else if ('ability' in source) {
       this.stats.abilityDamage += dealt;
       if (killed) this.stats.abilityKills++;
+    } else if (this.stats.lastStand) {
+      this.stats.lastStand.damage += dealt;
+      if (killed) this.stats.lastStand.kills++;
     }
   }
 
@@ -1025,7 +1222,10 @@ export class Game {
       this.earn(tower.stats.income);
       this.emit({ type: 'income', x: tower.x, z: tower.z, amount: tower.stats.income });
     }
-    if (this.waveRemaining.size === 0) this.phase = 'planning';
+    if (this.waveRemaining.size === 0) {
+      this.phase = 'planning';
+      this.turnDay();
+    }
   }
 
   private earn(amount: number): void {

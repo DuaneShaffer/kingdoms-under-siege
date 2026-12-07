@@ -36,6 +36,20 @@ export const TIERS: readonly Tier[] = [
 export const TOP_TIER = TIERS.length - 1;
 export const LOW_TIER = 0;
 
+export const GLOW_BUDGETS = [
+  { torches: 24, pools: 8 },
+  { torches: 48, pools: 12 },
+  { torches: 48, pools: 12 },
+  { torches: 96, pools: 24 },
+  { torches: 96, pools: 24 },
+  { torches: 96, pools: 24 },
+] as const;
+export type GlowBudget = (typeof GLOW_BUDGETS)[number];
+
+export function glowBudget(tier: number): GlowBudget {
+  return GLOW_BUDGETS[tier];
+}
+
 export function resolveTier(tier: number, device: DeviceLimits): QualitySettings {
   const t = TIERS[tier];
   return {

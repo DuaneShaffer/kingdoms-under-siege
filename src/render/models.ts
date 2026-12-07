@@ -117,7 +117,7 @@ const capsule = (r: number, l: number) => cached(`cap${r},${l}`, () => new THREE
 
 let glowTexture: THREE.CanvasTexture | null = null;
 
-function radialGlowTexture(): THREE.CanvasTexture {
+export function radialGlowTexture(): THREE.CanvasTexture {
   if (glowTexture) return glowTexture;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;

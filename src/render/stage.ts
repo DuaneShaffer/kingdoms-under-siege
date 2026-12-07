@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { Lighting } from '../data/types';
+import { clockOf, type Daylight, type LightingPreset, nightnessAt, presetAt } from './daylight';
+import { easeInOutSine } from './easing';
 import { type DeviceLimits, type QualitySettings, resolveTier, TOP_TIER } from './quality';
 
 export interface Stage {
@@ -11,67 +13,14 @@ export interface Stage {
   gpu: string;
   readonly settings: QualitySettings;
   readonly revision: number;
+  readonly daylight: Readonly<Daylight>;
   setLighting(lighting: Lighting): void;
+  setDaylight(clock: number, seconds?: number): void;
+  tickDaylight(dt: number): void;
   followView(distance: number): void;
   setTier(tier: number): void;
   render(): void;
 }
-
-interface LightingPreset {
-  haze: number;
-  sun: number;
-  sunIntensity: number;
-  sunPosition: [number, number, number];
-  hemiSky: number;
-  hemiGround: number;
-  hemiIntensity: number;
-  exposure: number;
-  fogNear: number;
-  fogFar: number;
-  vignette: string;
-}
-
-const PRESETS: Record<Lighting, LightingPreset> = {
-  morning: {
-    haze: 0xdfe3df,
-    sun: 0xffd9b0,
-    sunIntensity: 2.9,
-    sunPosition: [-22, 17, -4],
-    hemiSky: 0xdfe8f5,
-    hemiGround: 0x56603f,
-    hemiIntensity: 1.4,
-    exposure: 1.15,
-    fogNear: 0.98,
-    fogFar: 1.8,
-    vignette: 'rgba(40,46,60,0.28)',
-  },
-  noon: {
-    haze: 0xbfd2d6,
-    sun: 0xfff0d6,
-    sunIntensity: 3.2,
-    sunPosition: [-20, 24, -6],
-    hemiSky: 0xdfeaff,
-    hemiGround: 0x3f4a2e,
-    hemiIntensity: 1.25,
-    exposure: 1.15,
-    fogNear: 1.0,
-    fogFar: 1.95,
-    vignette: 'rgba(18,28,24,0.32)',
-  },
-  dusk: {
-    haze: 0xe3b394,
-    sun: 0xffb98a,
-    sunIntensity: 2.7,
-    sunPosition: [22, 18, -8],
-    hemiSky: 0xb9bde6,
-    hemiGround: 0x55474a,
-    hemiIntensity: 1.5,
-    exposure: 1.12,
-    fogNear: 1.0,
-    fogFar: 1.85,
-    vignette: 'rgba(48,22,30,0.34)',
-  },
-};
 
 const CAMERA_FOV = 32;
 const PORTRAIT_MAX_FOV = 44;
@@ -180,12 +129,19 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
 
   const shadowHalfCap = Math.min(maxShadowHalfExtent + 18, SHADOW_HARD_CAP);
   const sunDir = new THREE.Vector3();
-  let preset = PRESETS.noon;
+  const preset: LightingPreset = presetAt(clockOf('noon'));
+  const daylight: Daylight = { clock: NaN, nightness: 0, windowGlow: 0 };
+  const fade = { from: 0, to: NaN, elapsed: 0, seconds: 0 };
+  let sky = '';
+  let vignette = '';
   let halfU = 0;
   let halfV = 0;
 
-  const setLighting = (lighting: Lighting) => {
-    preset = PRESETS[lighting];
+  const applyDaylight = (clock: number) => {
+    presetAt(clock, preset);
+    daylight.clock = clock;
+    daylight.nightness = nightnessAt(clock);
+    daylight.windowGlow = preset.windowGlow;
     sunDir.set(...preset.sunPosition).normalize();
     lightRotation.lookAt(sunDir, ORIGIN, UP).extractBasis(lightRight, lightUp, lightBack);
     sun.target.position.set(0, 0, 0);
@@ -202,9 +158,35 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
     shadowDirty = true;
     revision++;
     const root = document.documentElement.style;
-    root.setProperty('--sky', hexString(preset.haze));
-    root.setProperty('--vignette', preset.vignette);
+    const nextSky = hexString(preset.haze);
+    if (nextSky !== sky) root.setProperty('--sky', (sky = nextSky));
+    const [r, g, b, a] = preset.vignette;
+    const nextVignette = `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${a.toFixed(2)})`;
+    if (nextVignette !== vignette) root.setProperty('--vignette', (vignette = nextVignette));
   };
+
+  const setDaylight = (clock: number, seconds = 0) => {
+    if (clock === fade.to) return;
+    fade.to = clock;
+    if (seconds <= 0 || Number.isNaN(daylight.clock)) {
+      fade.seconds = 0;
+      applyDaylight(clock);
+      return;
+    }
+    fade.from = daylight.clock;
+    fade.elapsed = 0;
+    fade.seconds = seconds;
+  };
+
+  const tickDaylight = (dt: number) => {
+    if (fade.seconds <= 0 || dt <= 0) return;
+    fade.elapsed = Math.min(fade.seconds, fade.elapsed + dt);
+    const t = fade.elapsed / fade.seconds;
+    applyDaylight(fade.from + (fade.to - fade.from) * easeInOutSine(t));
+    if (t >= 1) fade.seconds = 0;
+  };
+
+  const setLighting = (lighting: Lighting) => setDaylight(clockOf(lighting), 0);
   setLighting('noon');
 
   const followView = (distance: number) => {
@@ -306,7 +288,12 @@ export function createStage(host: HTMLElement, maxShadowHalfExtent: number): Sta
     get revision() {
       return revision;
     },
+    get daylight() {
+      return daylight;
+    },
     setLighting,
+    setDaylight,
+    tickDaylight,
     followView,
     setTier,
     render,

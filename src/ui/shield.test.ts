@@ -4,7 +4,7 @@ import { HONOURS } from '../data/honours';
 import { CHARGE_PATHS, EMBLEM_PATHS } from '../heraldry/art';
 import { armsOf, liveryOf } from '../heraldry/arms';
 import { blazonOf } from '../heraldry/blazon';
-import { ARMS_SPRITE, chargeGlyph, medalsSvg, shieldSvg } from './shield';
+import { ARMS_SPRITE, chargeGlyph, medalsSvg, panelArms, rovingTarget, shieldSvg } from './shield';
 
 const PATH_DATA = /^M[\d\s.,MCSQLZHVAcsqlzhva-]+$/;
 const uses = (svg: string) => [...svg.matchAll(/<use href="#c-([a-z]+)"[^>]*?(?: data-boon="([^"]+)")?>/g)];
@@ -112,5 +112,38 @@ describe('arms sprite', () => {
     }
     for (const id of ['arms-clip', 'arms-shade', 'arms-glint', 'arms-grain', 'medal-dexter', 'medal-sinister']) expect(ARMS_SPRITE).toContain(`id="${id}"`);
     expect(ARMS_SPRITE).not.toContain('display:none');
+  });
+});
+
+describe('the arms panel', () => {
+  it('panel arms are a single tab stop', () => {
+    const { shield, medals } = panelArms(armsOf(['fletchers', 'keen-eyes', 'quick-hands', 'masons']), medalsSvg(['marksman'], null));
+    const both = shield + medals;
+    expect(count(both, 'tabindex="0"')).toBe(1);
+    expect(count(both, 'tabindex="-1"')).toBe(4);
+    expect(count(both, 'aria-describedby="boon-keys"')).toBe(5);
+    expect(shield.indexOf('tabindex="0"')).toBeGreaterThan(-1);
+    expect(shield).toContain('role="group"');
+    expect(shield).toContain(`aria-label="${BOONS.masons.name}: ${BOONS.masons.description}"`);
+    expect(medals).toContain('<svg class="medal" tabindex="-1"');
+  });
+
+  it('starts on the first medal when the shield bears no boon', () => {
+    const { shield, medals } = panelArms(armsOf([]), medalsSvg(['marksman', 'sapper'], null));
+    expect(shield).not.toContain('tabindex');
+    expect(count(medals, 'tabindex="0"')).toBe(1);
+    expect(medals.indexOf('tabindex="0"')).toBeLessThan(medals.indexOf('tabindex="-1"'));
+  });
+
+  it('arrow keys rove and clamp', () => {
+    expect(rovingTarget('ArrowRight', 0, 5)).toBe(1);
+    expect(rovingTarget('ArrowDown', 1, 5)).toBe(2);
+    expect(rovingTarget('ArrowRight', 4, 5)).toBe(4);
+    expect(rovingTarget('ArrowLeft', 0, 5)).toBe(0);
+    expect(rovingTarget('ArrowUp', 3, 5)).toBe(2);
+    expect(rovingTarget('Home', 3, 5)).toBe(0);
+    expect(rovingTarget('End', 0, 5)).toBe(4);
+    expect(rovingTarget('Tab', 0, 5)).toBeNull();
+    expect(rovingTarget('Escape', 2, 5)).toBeNull();
   });
 });

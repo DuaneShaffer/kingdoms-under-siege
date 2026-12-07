@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { seededRandom } from '../sim/math';
-import { FROST_GLOW } from './palette';
+import { heaterGeometry, type ShieldDrop } from './castle';
+import { shieldNormal } from './keepLayout';
+import { FROST_GLOW, STONE, TIMBER } from './palette';
 import { isTouchDevice } from './stage';
 
 const GRAVITY = 9;
@@ -29,6 +31,14 @@ const FLOAT_MERGE_AGE = 0.3;
 const FLOAT_MERGE_DISTANCE = 0.9;
 const FIREWORK_COLORS = [0xe2b33c, 0xf4efe2, 0x6f8fe0] as const;
 const PARTICLE_DENSITY = isTouchDevice() ? 0.6 : 1;
+const WIND_SMOKE_DRIFT = 0.25;
+const WOUND_SMOKE = { color: 0x77787e, size: 0.6, rise: 0.9, life: 1.8, grow: 0.9, spread: 0.4, sway: 0.2 } as const;
+const SHIELD_POOL = 6;
+const SHIELD_FALL = { outward: 0.7, upward: 0.9, spin: 7, landAt: 0.06 } as const;
+const EMBER = { gravity: -1.4, life: 1.1, colors: [0xffa040, 0xff6a2a] } as const;
+const CHARGE_DUST = { color: 0xb59a6c, size: 0.5, life: 0.5, gap: 0.08, puffs: 3 } as const;
+const FIRE_ARROW = new THREE.Color(0xff7a30).multiplyScalar(1.2);
+const SPLINTERS = 0xfff1c4;
 
 export type FloatVariant = 'gold' | 'loss' | 'glance' | 'honour';
 
@@ -39,6 +49,8 @@ const easeOutQuad = (t: number) => 1 - (1 - t) * (1 - t);
 
 const dummy = new THREE.Object3D();
 const scratchColor = new THREE.Color();
+const scratchEuler = new THREE.Euler();
+const scratchQuaternion = new THREE.Quaternion();
 const projected = new THREE.Vector3();
 const arrowPosition = new THREE.Vector3();
 const UNIT_SCALE = new THREE.Vector3(1, 1, 1);
@@ -82,6 +94,8 @@ class ParticleLayer {
   readonly r: Float32Array;
   readonly g: Float32Array;
   readonly b: Float32Array;
+  driftX = 0;
+  driftZ = 0;
   private readonly fields: Float32Array[];
   private readonly colors: Float32Array;
   private readonly capacity: number;
@@ -169,9 +183,9 @@ class ParticleLayer {
 
   private integrate(i: number, dt: number): void {
     this.vy[i] -= this.gravity[i] * dt;
-    this.px[i] += this.vx[i] * dt;
+    this.px[i] += (this.vx[i] + this.driftX) * dt;
     this.py[i] += this.vy[i] * dt;
-    this.pz[i] += this.vz[i] * dt;
+    this.pz[i] += (this.vz[i] + this.driftZ) * dt;
     if (this.gravity[i] > 0 && this.py[i] < GROUND) {
       this.py[i] = GROUND;
       this.vx[i] *= 0.4;
@@ -234,6 +248,17 @@ interface Scorch {
   age: number;
 }
 
+interface FallingShield {
+  active: boolean;
+  drop: ShieldDrop;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  rest: THREE.Quaternion;
+  axis: THREE.Vector3;
+  age: number;
+  onLand: (x: number, z: number) => void;
+}
+
 interface CraterMark {
   x: number;
   z: number;
@@ -276,10 +301,13 @@ export class Effects {
   private readonly arrowMesh: THREE.InstancedMesh;
   private readonly arrows: FallingArrow[] = [];
   private arrowCursor = 0;
+  private readonly arrowMaterial: THREE.MeshStandardMaterial;
   private readonly frostWaveMesh: THREE.Mesh;
   private readonly frostWaveMaterial: THREE.MeshBasicMaterial;
   private frostWaveAge = FROST_WAVE_TIME;
   private readonly floats: FloatLabel[] = [];
+  private readonly shieldMesh: THREE.InstancedMesh;
+  private readonly shields: FallingShield[] = [];
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, overlay: HTMLElement) {
     this.scene = scene;
@@ -343,7 +371,8 @@ export class Effects {
     this.craterPit.renderOrder = 2;
     for (let i = 0; i < CRATER_CAP; i++) this.craters.push({ x: 0, z: 0, radius: 0, spin: 0, age: 0, duration: 0 });
 
-    this.arrowMesh = new THREE.InstancedMesh(arrowGeometry, new THREE.MeshStandardMaterial({ color: 0x5a3d27 }), ARROW_CAP);
+    this.arrowMaterial = new THREE.MeshStandardMaterial({ color: 0x5a3d27 });
+    this.arrowMesh = new THREE.InstancedMesh(arrowGeometry, this.arrowMaterial, ARROW_CAP);
     this.initInstances(this.arrowMesh, false);
     for (let i = 0; i < ARROW_CAP; i++) {
       this.arrows.push({
@@ -361,6 +390,21 @@ export class Effects {
     this.frostWaveMaterial = new THREE.MeshBasicMaterial({ color: FROST_GLOW, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
     this.frostWaveMesh = this.flatMesh(frostWaveGeometry, this.frostWaveMaterial);
 
+    this.shieldMesh = new THREE.InstancedMesh(heaterGeometry('face'), new THREE.MeshStandardMaterial({ roughness: 0.75, flatShading: true }), SHIELD_POOL);
+    this.initInstances(this.shieldMesh, true);
+    for (let i = 0; i < SHIELD_POOL; i++) {
+      this.shields.push({
+        active: false,
+        drop: { x: 0, y: 0, z: 0, yaw: 0, tilt: 0, field: 0, charge: 0 },
+        position: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+        rest: new THREE.Quaternion(),
+        axis: new THREE.Vector3(),
+        age: 0,
+        onLand: () => {},
+      });
+    }
+
     for (let i = 0; i < FLOAT_POOL; i++) {
       const el = document.createElement('div');
       el.className = 'float-text';
@@ -375,21 +419,11 @@ export class Effects {
   }
 
   smoke(x: number, y: number, z: number): void {
-    const layer = this.smokeLayer;
-    const i = layer.spawn(
-      x + (Math.random() - 0.5) * 0.4,
-      y,
-      z + (Math.random() - 0.5) * 0.4,
-      0.25 + Math.random() * 0.2,
-      0.9 + Math.random() * 0.4,
-      (Math.random() - 0.5) * 0.2,
-      1.8 + Math.random(),
-      0x55575e,
-    );
-    layer.gravity[i] = 0;
-    layer.grow[i] = 0.9;
-    layer.spinX[i] = 0.5;
-    layer.spinY[i] = 0.8;
+    const jitter = () => (Math.random() - 0.5) * WOUND_SMOKE.spread;
+    const drift = () => (Math.random() - 0.5) * WOUND_SMOKE.sway;
+    const size = WOUND_SMOKE.size * (1 + Math.random() * 0.4);
+    const rise = WOUND_SMOKE.rise * (1 + Math.random() * 0.45);
+    this.smokePuff(x + jitter(), y, z + jitter(), drift(), rise, drift(), WOUND_SMOKE.color, size, WOUND_SMOKE.life + Math.random(), WOUND_SMOKE.grow);
   }
 
   sparks(x: number, y: number, z: number, color: number, count: number, power = 1.6): void {
@@ -450,7 +484,58 @@ export class Effects {
     this.spawnRing(ringGeometry, x, z, radius, color, duration, opts?.opacity ?? (hold ? 0.75 : 0.85), hold);
   }
 
-  arrowRain(x: number, z: number, radius: number, landIn: number): void {
+  setWind(x: number, z: number): void {
+    this.smokeLayer.driftX = x * WIND_SMOKE_DRIFT;
+    this.smokeLayer.driftZ = z * WIND_SMOKE_DRIFT;
+  }
+
+  shieldFall(drop: ShieldDrop, onLand: (x: number, z: number) => void): void {
+    let shield = this.shields.find((s) => !s.active);
+    if (!shield) {
+      shield = this.shields.reduce((oldest, s) => (s.age > oldest.age ? s : oldest));
+      this.landShield(shield);
+    }
+    const [nx, ny, nz] = shieldNormal(drop.yaw, drop.tilt);
+    Object.assign(shield.drop, drop);
+    shield.active = true;
+    shield.age = 0;
+    shield.onLand = onLand;
+    shield.position.set(drop.x, drop.y, drop.z);
+    shield.velocity.set(nx * SHIELD_FALL.outward, ny * SHIELD_FALL.outward + SHIELD_FALL.upward, nz * SHIELD_FALL.outward);
+    shield.rest.setFromEuler(scratchEuler.set(-drop.tilt, drop.yaw, 0, 'YXZ'));
+    shield.axis.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize();
+    this.shieldMesh.setColorAt(this.shields.indexOf(shield), scratchColor.setHex(drop.field));
+    this.shieldMesh.instanceColor!.needsUpdate = true;
+    this.shieldMesh.visible = true;
+  }
+
+  embers(x: number, y: number, z: number, count: number): void {
+    for (let n = 0, total = particles(count); n < total; n++) {
+      const i = this.glow.spawn(
+        x + (Math.random() - 0.5) * 0.2,
+        y,
+        z + (Math.random() - 0.5) * 0.2,
+        (Math.random() - 0.5) * 0.5,
+        0.2 + Math.random() * 0.4,
+        (Math.random() - 0.5) * 0.5,
+        EMBER.life,
+        EMBER.colors[n % EMBER.colors.length],
+      );
+      this.glow.gravity[i] = EMBER.gravity;
+    }
+  }
+
+  charge(fromX: number, fromZ: number, toX: number, toZ: number): void {
+    for (let k = 0, total = particles(CHARGE_DUST.puffs); k < total; k++) {
+      const t = (k + 1) / (total + 1);
+      const i = this.smokePuff(fromX + (toX - fromX) * t, 0.15, fromZ + (toZ - fromZ) * t, 0, 0.25, 0, CHARGE_DUST.color, CHARGE_DUST.size, CHARGE_DUST.life, 0.6);
+      this.smokeLayer.delay[i] = k * CHARGE_DUST.gap;
+    }
+  }
+
+  arrowRain(x: number, z: number, radius: number, landIn: number, fire = false): void {
+    if (fire) this.arrowMaterial.emissive.copy(FIRE_ARROW);
+    else this.arrowMaterial.emissive.setRGB(0, 0, 0);
     const start = Math.max(0, landIn - ARROW_FLIGHT);
     for (let n = 0; n < 36; n++) {
       const arrow = this.arrows[this.arrowCursor];
@@ -583,6 +668,7 @@ export class Effects {
     this.updateCraters(simDt);
     this.updateArrows(simDt);
     this.updateFrostWave(simDt);
+    this.updateShields(simDt);
     this.updateFloats(realDt);
   }
 
@@ -608,6 +694,10 @@ export class Effects {
     this.arrowMesh.visible = false;
     this.frostWaveAge = FROST_WAVE_TIME;
     this.frostWaveMesh.visible = false;
+    for (const shield of this.shields) shield.active = false;
+    for (let i = 0; i < SHIELD_POOL; i++) this.shieldMesh.setMatrixAt(i, HIDDEN);
+    this.shieldMesh.instanceMatrix.needsUpdate = true;
+    this.shieldMesh.visible = false;
     for (const label of this.floats) this.releaseFloat(label);
   }
 
@@ -618,7 +708,7 @@ export class Effects {
     this.debris.spawn(x, y, z, Math.cos(angle) * speed, lift * power, Math.sin(angle) * speed, 0.45 + Math.random() * 0.35, color);
   }
 
-  private smokePuff(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: number, size: number, life: number, grow: number): void {
+  private smokePuff(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: number, size: number, life: number, grow: number): number {
     const layer = this.smokeLayer;
     const i = layer.spawn(x, y, z, vx, vy, vz, life, color);
     layer.gravity[i] = 0;
@@ -626,6 +716,40 @@ export class Effects {
     layer.size[i] = size;
     layer.spinX[i] = 0.5;
     layer.spinY[i] = 0.8;
+    return i;
+  }
+
+  private updateShields(dt: number): void {
+    if (!this.shieldMesh.visible || dt <= 0) return;
+    let active = 0;
+    this.shields.forEach((shield, i) => {
+      if (!shield.active) return;
+      shield.age += dt;
+      shield.velocity.y -= GRAVITY * dt;
+      shield.position.addScaledVector(shield.velocity, dt);
+      if (shield.position.y <= SHIELD_FALL.landAt) {
+        this.landShield(shield);
+        this.shieldMesh.setMatrixAt(i, HIDDEN);
+        return;
+      }
+      active++;
+      scratchQuaternion.setFromAxisAngle(shield.axis, shield.age * SHIELD_FALL.spin).multiply(shield.rest);
+      this.shieldMesh.setMatrixAt(i, dummy.matrix.compose(shield.position, scratchQuaternion, UNIT_SCALE));
+    });
+    this.shieldMesh.instanceMatrix.needsUpdate = true;
+    this.shieldMesh.visible = active > 0;
+  }
+
+  private landShield(shield: FallingShield): void {
+    shield.active = false;
+    const { x, z } = shield.position;
+    const { field, charge } = shield.drop;
+    this.burst(x, SHIELD_FALL.landAt, z, field, 7, 1.5);
+    this.burst(x, SHIELD_FALL.landAt, z, charge, 4, 1.3);
+    this.burst(x, SHIELD_FALL.landAt, z, TIMBER, 3, 1.1);
+    this.sparks(x, SHIELD_FALL.landAt, z, SPLINTERS, 2);
+    this.shockwave(x, z, 0.3, STONE, 0.3, { opacity: 0.5 });
+    shield.onLand(x, z);
   }
 
   private flatMesh(geometry: THREE.BufferGeometry, material: THREE.Material): THREE.Mesh {

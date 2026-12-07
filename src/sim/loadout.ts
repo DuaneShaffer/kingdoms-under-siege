@@ -6,6 +6,7 @@ import type {
   AbilityKind,
   AbilitySpec,
   BoonSpec,
+  DaySpec,
   HonourKind,
   KingdomEffect,
   RuleEffect,
@@ -33,6 +34,8 @@ export interface Loadout {
   crowns?: number;
   maxTowers?: number;
   veteran?: VeteranOrder;
+  day?: DaySpec;
+  lastStandSpent?: boolean;
 }
 
 export const FULL_LOADOUT: Loadout = { towers: TOWER_ORDER, abilities: ABILITY_ORDER, boons: [], threat: 0 };

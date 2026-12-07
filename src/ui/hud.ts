@@ -2,11 +2,14 @@ import { ABILITIES } from '../data/abilities';
 import { BOONS } from '../data/boons';
 import { ENEMIES, ENEMY_NOTES, PLATE_ARMOR } from '../data/enemies';
 import { HONOURS } from '../data/honours';
+import { LAST_STAND } from '../data/keep';
 import { LEVELS } from '../data/levels';
 import { rankName, TOWERS } from '../data/towers';
-import type { AbilityKind, BoonScope, EnemyKind, HonourKind, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier, WaveGroup } from '../data/types';
+import type { AbilityKind, BoonScope, EnemyKind, HonourKind, Lighting, TargetMode, TowerCategory, TowerKind, TowerStats, UpgradeTier, WaveGroup } from '../data/types';
+import { DAY_WORDS, darkLine, litLine, nightNearNote, nightReport, nightTally, skyLine, windNearNote, windReachLine, windShort } from '../daySpeech';
 import { type Arms, armsOf, liveryOf, TINCTURE_HEX } from '../heraldry/arms';
 import { blazonOf } from '../heraldry/blazon';
+import { lastStandRule, lastStandShort, standSpent } from '../keepSpeech';
 import {
   canBuy,
   canReroll,
@@ -26,14 +29,16 @@ import {
 import { previewReward, type OwnedTower } from '../rewardPreview';
 import { dayKey, lastWin, type RollEntry, type RunRecords } from '../runStore';
 import { seedName } from '../seedWords';
-import type { Buff, Tower } from '../sim/entities';
+import type { Buff, LightKind, Tower } from '../sim/entities';
 import type { VeteranOrder } from '../sim/loadout';
-import { type Game, LEVY_CROWNS, LEVY_GOLD, MUSTER_CROWNS, type Phase, reachOf } from '../sim/game';
+import { baseReachOf, type Game, LEVY_CROWNS, LEVY_GOLD, MUSTER_CROWNS, type Phase, reachOf } from '../sim/game';
 import type { GraphicsMode } from '../render/quality';
 import { isTouchDevice } from '../render/stage';
+import type { AmbienceLevel } from '../soundscape';
 import { THIRD_BELL_CALLS, VOW_ORDER, type VowId, vowProgress, VOWS, type VowState } from '../vows';
 import { icon, ICON_SPRITE, type IconName } from './icons';
-import { ARMS_SPRITE, chargeGlyph, escapeSvgText, medalsSvg, shieldSvg } from './shield';
+import { type NoteFrame, type NoteSide, noteSide, type ScreenPoint } from './notePlacement';
+import { ARMS_SPRITE, chargeGlyph, medalsSvg, panelArms, rovingTarget, shieldSvg } from './shield';
 
 export interface HudActions {
   selectBuild(kind: TowerKind): void;
@@ -68,6 +73,9 @@ export interface HudActions {
   toggleVeteran(): void;
   swearVow(id: VowId | null): void;
   enlistVeteran(on: boolean): void;
+  setAmbience?(level: AmbienceLevel): void;
+  toggleBrightNights?(): void;
+  readSky?(): void;
 }
 
 export interface HudState {
@@ -84,6 +92,8 @@ export interface HudState {
   autoStart: boolean;
   autoStartLeft: number | null;
   veteranArmed: boolean;
+  ambience?: AmbienceLevel;
+  brightNights?: boolean;
 }
 
 const DOUBLE_PRESS_MS = 350;
@@ -92,7 +102,7 @@ const SELL_CONFIRM_DELAY_MS = 500;
 const SELL_CONFIRM_WINDOW_MS = 3000;
 const GOLD_PULSE_GAP_MS = 150;
 const GOLD_BONUS_GLOW = 25;
-const LOW_LIVES = 5;
+const LOW_LIVES = LAST_STAND.lives;
 const PREVIEW_LINES = 3;
 const COPIED_MS = 2400;
 const HONOUR_TOAST_MS = 5500;
@@ -100,6 +110,7 @@ const ARMS_POP_MS = 1200;
 const ROLL_SHOWN = 8;
 const ROLL_SHOWN_COMPACT = 5;
 const NO_VOW = 'none';
+const STALE = 'stale';
 
 export interface TitleSeeds {
   daily: number;
@@ -107,7 +118,17 @@ export interface TitleSeeds {
   unknown: string | null;
 }
 
-export type BannerTone = 'wave' | 'early' | 'clear' | 'final' | 'victory' | 'defeat';
+export type BannerTone = 'wave' | 'early' | 'clear' | 'final' | 'victory' | 'defeat' | 'stand' | 'night' | 'wind';
+
+const BANNER_MS = 1900;
+
+interface QueuedBanner {
+  title: string;
+  sub: string;
+  tone: BannerTone;
+}
+
+const SKY_MARKS: Record<Lighting, string> = { morning: 'morning', noon: 'noon', dusk: 'dusk', night: 'night falls' };
 
 export const ABILITY_KEYS: Record<AbilityKind, string> = { volley: 'Q', freeze: 'E' };
 export const MARK_KEY = 'R';
@@ -249,6 +270,8 @@ interface InspectedTower {
   mode: TargetMode;
   invested: number;
   refund: number;
+  night: boolean;
+  windy: boolean;
 }
 
 export class Hud {
@@ -266,6 +289,11 @@ export class Hud {
   private readonly bells = byId('bells');
   private readonly bellsLeft = byId('bells-left');
   private readonly wave = byId('wave');
+  private readonly skyStat = byId('sky-stat');
+  private readonly sky = byId<HTMLButtonElement>('sky');
+  private readonly skyPart = this.sky.querySelector('.sky__part use')!;
+  private readonly skyVane = this.sky.querySelector<HTMLElement>('.sky__vane')!;
+  private readonly skyWords = this.sky.querySelector<HTMLElement>('.sky__words')!;
   private readonly waveTotal = byId('wave-total');
   private readonly waveLeft = byId('wave-left');
   private readonly pennant = document.querySelector<HTMLElement>('.pennant')!;
@@ -274,6 +302,7 @@ export class Hud {
   private readonly pauseToggle = byId<HTMLButtonElement>('pause-toggle');
   private readonly waveHeading = byId('wave-heading');
   private readonly vowStatus = byId('vow-status');
+  private readonly nightStatus = byId('night-status');
   private readonly wavePreview = byId('wave-preview');
   private readonly waveNotes = byId('wave-notes');
   private readonly startWave = byId<HTMLButtonElement>('start-wave');
@@ -359,6 +388,11 @@ export class Hud {
   private readonly menuGraphics = byId('menu-graphics');
   private readonly graphicsChoices = [...this.menuGraphics.querySelectorAll<HTMLButtonElement>('[data-graphics]')];
   private readonly menuGraphicsNote = byId('menu-graphics-note');
+  private readonly menuAmbience = byId('menu-ambience');
+  private readonly ambienceChoices = [...this.menuAmbience.querySelectorAll<HTMLButtonElement>('[data-ambience]')];
+  private readonly menuAmbienceNote = byId('menu-ambience-note');
+  private readonly menuNights = byId<HTMLButtonElement>('menu-nights');
+  private readonly menuNightsNote = byId('menu-nights-note');
   private readonly settings = document.querySelector<HTMLElement>('.menu__settings')!;
   private readonly menuExits = document.querySelector<HTMLElement>('.menu__exits')!;
   private readonly titleSettings = byId('title-settings');
@@ -406,7 +440,21 @@ export class Hud {
   private shownAutoStart: boolean | null = null;
   private shownCountdown: number | null = null;
   private shownGraphics: string | null = null;
+  private shownAmbience: string | null = null;
+  private shownSky = '';
+  private shownBearing = NaN;
+  private shownNight = '';
+  private nightHtml = '';
+  private shownStand: boolean | null = null;
+  private timingSizers: string[] = [];
+  private bannerQueue: QueuedBanner[] = [];
+  private bannerTimer = 0;
+  private bannerShownAt = -Infinity;
+  private shownNoteSide: NoteSide = 'left';
+  private noteFrame: NoteFrame | null = null;
   private inspected: InspectedTower | null = null;
+  private reachNotes: HTMLElement | null = null;
+  private shownReach = STALE;
   private actionKind: TowerKind | AbilitySlot | null | undefined = undefined;
   private actionCost = NaN;
   private actionVeteran = false;
@@ -483,7 +531,16 @@ export class Hud {
     });
     this.menuAutoStart.addEventListener('click', () => actions.toggleAutoStart());
     for (const choice of this.graphicsChoices) choice.addEventListener('click', () => actions.setGraphics(choice.dataset.graphics as GraphicsMode));
-    this.menuGraphics.addEventListener('keydown', (e) => this.onGraphicsKey(e));
+    this.menuGraphics.addEventListener('keydown', (e) => this.onChoiceKey(e, this.graphicsChoices, (c) => actions.setGraphics(c.dataset.graphics as GraphicsMode)));
+    const setAmbience = actions.setAmbience?.bind(actions);
+    this.menuAmbience.hidden = !setAmbience;
+    if (setAmbience) {
+      for (const choice of this.ambienceChoices) choice.addEventListener('click', () => setAmbience(choice.dataset.ambience as AmbienceLevel));
+      this.menuAmbience.addEventListener('keydown', (e) => this.onChoiceKey(e, this.ambienceChoices, (c) => setAmbience(c.dataset.ambience as AmbienceLevel)));
+    }
+    this.menuNights.hidden = this.menuNightsNote.hidden = !actions.toggleBrightNights;
+    this.menuNights.addEventListener('click', () => actions.toggleBrightNights?.());
+    this.sky.addEventListener('click', () => actions.readSky?.());
     byId('continue-run').addEventListener('click', () => actions.continueRun());
     byId('new-run').addEventListener('click', () => actions.newRun());
     this.startLinked.addEventListener('click', () => this.confirmOverSaved(this.startLinked, () => actions.startLinked()));
@@ -510,6 +567,8 @@ export class Hud {
     const readHeraldry = (e: Event) => this.readHeraldry(e.target as Element);
     this.boons.addEventListener('pointerover', readHeraldry);
     this.boons.addEventListener('focusin', readHeraldry);
+    this.boons.addEventListener('focusin', (e) => this.roveTo(e.target as Element));
+    this.boons.addEventListener('keydown', (e) => this.onArmsKey(e));
     this.boons.addEventListener('pointerleave', () => this.hideReadout());
     this.boons.addEventListener('focusout', () => this.hideReadout());
     const captionRoll = (e: Event) => this.captionRoll(e.target as Element);
@@ -566,7 +625,8 @@ export class Hud {
     const wave = game.wavesStarted ? `wave ${game.wavesStarted} of ${game.totalWaves}` : 'before the first wave';
     const crowns = run.status === 'battle' ? run.crowns - game.crownsSpent : run.crowns;
     const purse = crowns ? ` ${countCrowns(crowns)} in the purse.` : '';
-    this.menuDetail.textContent = `Battle ${run.battle + 1} of ${run.battles.length}: ${game.level.name}, ${wave}. ${countLives(game.lives)} left.${purse}`;
+    const stand = game.lastStandReady ? ` ${lastStandShort()}` : '';
+    this.menuDetail.textContent = `Battle ${run.battle + 1} of ${run.battles.length}: ${game.level.name}, ${wave}. ${countLives(game.lives)} left.${purse}${stand}`;
     const abandon = byId('menu-abandon');
     abandon.textContent = 'Abandon this run';
     delete abandon.dataset.armed;
@@ -616,10 +676,9 @@ export class Hud {
     }
     const arms = armsOf(boons);
     const medals = medalsSvg(arms.honours, liveryOf(arms));
-    this.boonArms.innerHTML = shieldSvg(arms, { size: 'panel', titles: false })
-      .replace('role="img"', 'role="group"')
-      .replace(/ data-boon="([^"]+)"/g, (_, id: string) => ` tabindex="0" role="img" aria-label="${escapeSvgText(BOONS[id] ? `${BOONS[id].name}: ${BOONS[id].description}` : id)}" data-boon="${id}"`);
-    this.boonMedals.innerHTML = medals.replaceAll('<svg class="medal"', '<svg class="medal" tabindex="0"');
+    const panel = panelArms(arms, medals);
+    this.boonArms.innerHTML = panel.shield;
+    this.boonMedals.innerHTML = panel.medals;
     const reserve = arms.hidden.length;
     const readAll = isTouchUi() ? 'the menu lists them all' : 'Esc to read them all';
     this.boonCaption.innerHTML = `${countBoons(boons.length)}${reserve ? ` · ${boons.length - reserve} on the shield <span class="boons__hint">(${readAll})</span>` : ''}`;
@@ -638,6 +697,27 @@ export class Hud {
 
   private hideReadout(): void {
     this.boonReadout.hidden = true;
+  }
+
+  private armsStops(): Element[] {
+    return [...this.boons.querySelectorAll('[aria-describedby="boon-keys"]')];
+  }
+
+  private roveTo(target: Element): void {
+    const stops = this.armsStops();
+    if (!stops.includes(target)) return;
+    for (const stop of stops) stop.setAttribute('tabindex', stop === target ? '0' : '-1');
+  }
+
+  private onArmsKey(e: KeyboardEvent): void {
+    const stops = this.armsStops();
+    const index = stops.indexOf(e.target as Element);
+    const target = index < 0 ? null : rovingTarget(e.key, index, stops.length);
+    if (target === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.roveTo(stops[target]);
+    (stops[target] as SVGElement).focus();
   }
 
   private startCoaching(on: boolean): void {
@@ -670,6 +750,12 @@ export class Hud {
     this.vowState = null;
     this.shownBells = -1;
     this.shownVeteranKills = NaN;
+    this.shownSky = this.shownNight = STALE;
+    this.nightHtml = '';
+    this.shownStand = null;
+    this.skyVane.classList.add('is-snapped');
+    this.timingSizers = game.waves.map((wave) => renderTiming(game, wave));
+    this.clearBanners();
     this.hideEnemyNote();
     this.clearLesson();
   }
@@ -685,6 +771,11 @@ export class Hud {
     if (!kind) return;
     this.enemyNote.innerHTML = `${token(kind)}<span><strong>New: ${ENEMIES[kind].name}.</strong> ${this.enemyNoteText(kind)}</span>`;
     this.enemyNote.classList.remove('is-lesson');
+    this.showEnemyNote();
+  }
+
+  private showEnemyNote(): void {
+    this.noteFrame = null;
     this.enemyNote.hidden = false;
     window.clearTimeout(this.noteTimer);
     this.noteTimer = window.setTimeout(() => this.hideEnemyNote(), NOTE_MS);
@@ -693,6 +784,31 @@ export class Hud {
   private hideEnemyNote(): void {
     window.clearTimeout(this.noteTimer);
     this.enemyNote.hidden = true;
+    this.noteFrame = null;
+    this.setNoteSide('left');
+  }
+
+  get enemyNoteShown(): boolean {
+    return !this.enemyNote.hidden;
+  }
+
+  placeEnemyNote(points: readonly ScreenPoint[]): void {
+    if (this.enemyNote.hidden) return;
+    this.noteFrame ??= this.measureNote();
+    this.setNoteSide(noteSide(points, this.noteFrame, this.shownNoteSide));
+  }
+
+  private measureNote(): NoteFrame {
+    const rect = this.enemyNote.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth;
+    const inset = this.shownNoteSide === 'left' ? rect.left : viewportWidth - rect.right;
+    return { top: rect.top, height: rect.height, width: rect.width, inset, viewportWidth };
+  }
+
+  private setNoteSide(side: NoteSide): void {
+    if (side === this.shownNoteSide) return;
+    this.shownNoteSide = side;
+    this.enemyNote.classList.toggle('enemy-note--right', side === 'right');
   }
 
   markUsed(): void {
@@ -717,9 +833,7 @@ export class Hud {
     this.councilPhase = null;
     this.enemyNote.innerHTML = body;
     this.enemyNote.classList.add('is-lesson');
-    this.enemyNote.hidden = false;
-    window.clearTimeout(this.noteTimer);
-    this.noteTimer = window.setTimeout(() => this.hideEnemyNote(), NOTE_MS);
+    this.showEnemyNote();
     window.clearTimeout(this.lessonTimer);
     this.lessonTimer = window.setTimeout(() => this.clearLesson(), LESSON_MS);
     this.announce(`${title} ${text}`);
@@ -734,11 +848,17 @@ export class Hud {
 
   private playIntro(game: Game, run: RunState): void {
     const count = `Battle ${run.battle + 1} of ${run.battles.length}`;
-    this.introCount.textContent = count;
+    this.introCount.textContent = game.day ? `${count} · ${DAY_WORDS[game.daylight]}` : count;
     this.introName.textContent = game.level.name;
-    this.restartAnimation(this.curtain, 'is-playing');
-    this.restartAnimation(this.battleIntro, 'is-playing');
+    this.replay(this.curtain, 'is-playing');
+    this.replay(this.battleIntro, 'is-playing');
     this.announce(`${count}: ${game.level.name}`);
+  }
+
+  private replay(el: HTMLElement, cls: string): void {
+    const alternate = `${cls}--b`;
+    if (el.classList.contains(cls)) el.classList.replace(cls, alternate);
+    else if (!el.classList.replace(alternate, cls)) el.classList.add(cls);
   }
 
   update(game: Game, state: HudState): void {
@@ -753,6 +873,10 @@ export class Hud {
       this.lives.textContent = String(game.lives);
       this.livesStat.classList.toggle('is-low', game.lives <= LOW_LIVES);
     }
+    if (game.lastStandReady !== this.shownStand) {
+      this.shownStand = game.lastStandReady;
+      this.livesStat.title = `Lives. ${game.lastStandReady ? lastStandRule() : standSpent()}`;
+    }
     this.app.classList.toggle('is-paused', state.paused && this.menu.hidden && this.ending.hidden && this.title.hidden && !game.over);
     if (game.wavesStarted >= 2 && !this.help.classList.contains('is-retired')) this.help.classList.add('is-retired');
     if (this.coaching && game.towers.length) this.endCoaching();
@@ -765,8 +889,10 @@ export class Hud {
       this.waveTotal.innerHTML = `<span class="wave-of">of </span><span class="wave-slash">/</span>${game.totalWaves}`;
     }
     this.updateBells(game);
+    this.updateSky(game);
     this.updateVow(game);
     this.updateCouncil(game, state);
+    this.updateNight(game);
     this.updateArmory(game, state);
     this.updateAbilities(game, state);
     this.updateTreasury(game, state);
@@ -781,6 +907,57 @@ export class Hud {
     this.shownBells = left;
     this.bells.hidden = left === 0;
     this.bellsLeft.textContent = `${left}s`;
+  }
+
+  private updateSky(game: Game): void {
+    const key = game.day ? `${game.daylight}|${game.windFrom}|${game.windTurnsAt}` : '';
+    if (key === this.shownSky) return;
+    this.shownSky = key;
+    this.skyStat.hidden = !game.day;
+    if (!game.day) return;
+    const line = skyLine(game);
+    this.sky.title = line;
+    this.sky.setAttribute('aria-label', line);
+    this.sky.dataset.part = game.daylight;
+    this.skyPart.setAttribute('href', `#i-${game.daylight}`);
+    this.skyVane.hidden = game.windFrom === null;
+    const wind = game.windFrom === null ? '' : `<span class="sky__wind">${windShort(game.windFrom)}</span>`;
+    this.skyWords.innerHTML = `<span class="sky__name">${DAY_WORDS[game.daylight]}</span>${wind}`;
+  }
+
+  setWindBearing(deg: number): void {
+    const shown = Number.isNaN(this.shownBearing) ? deg : this.shownBearing + ((((deg - this.shownBearing) % 360) + 540) % 360) - 180;
+    this.shownBearing = shown;
+    this.skyVane.classList.remove('is-snapped');
+    this.skyVane.style.setProperty('--bearing', `${shown}deg`);
+  }
+
+  private updateNight(game: Game): void {
+    let shooters = 0;
+    let dark = 0;
+    if (game.night) {
+      for (const tower of game.towers) {
+        if (!TOWERS[tower.kind].projectile) continue;
+        shooters++;
+        if (tower.dark) dark++;
+      }
+    }
+    const key = game.night ? `${dark}/${shooters}` : '';
+    if (key === this.shownNight) return;
+    this.shownNight = key;
+    this.app.classList.toggle('has-night', game.night);
+    this.nightStatus.hidden = !game.night;
+    this.nightHtml = game.night
+      ? `${icon('night', 'night__icon')}<span class="night__name">Night</span> <span class="night__sep" aria-hidden="true">·</span> <span class="night__count">${nightTally(dark, shooters)}</span>`
+      : '';
+    this.nightStatus.innerHTML = this.nightHtml;
+    this.renderNotes(game);
+  }
+
+  private renderNotes(game: Game): void {
+    const night = this.nightHtml ? `<p class="night-note">${this.nightHtml}</p>` : '';
+    const ahead = game.nextWave ? dayNotes(game) + this.renderNewEnemyNotes(game) : '';
+    this.setHtml('wave-notes', this.waveNotes, this.lessonHtml + night + ahead);
   }
 
   private updateVow(game: Game): void {
@@ -837,15 +1014,51 @@ export class Hud {
   }
 
   banner(title: string, sub: string, tone: BannerTone): void {
+    if (tone === 'victory' || tone === 'defeat') this.clearBanners();
+    if (!this.bannerQueue.length) {
+      this.showBanner({ title, sub, tone });
+      return;
+    }
+    this.bannerQueue.push({ title, sub, tone });
+    this.bannerShownAt = -Infinity;
+    this.drainBanners();
+  }
+
+  bannerNext(title: string, sub: string, tone: BannerTone): void {
+    this.bannerQueue.push({ title, sub, tone });
+    this.drainBanners();
+  }
+
+  private drainBanners(): void {
+    window.clearTimeout(this.bannerTimer);
+    const next = this.bannerQueue[0];
+    if (!next) return;
+    const wait = this.bannerShownAt + BANNER_MS - performance.now();
+    if (wait > 0) {
+      this.bannerTimer = window.setTimeout(() => this.drainBanners(), wait);
+      return;
+    }
+    this.bannerQueue.shift();
+    this.showBanner(next);
+    this.drainBanners();
+  }
+
+  private clearBanners(): void {
+    window.clearTimeout(this.bannerTimer);
+    this.bannerQueue = [];
+  }
+
+  private showBanner({ title, sub, tone }: QueuedBanner): void {
+    this.bannerShownAt = performance.now();
     this.waveBannerTitle.textContent = title;
     this.waveBannerSub.textContent = sub;
     this.waveBanner.className = `wave-banner wave-banner--${tone}`;
-    this.battleIntro.classList.remove('is-playing');
+    this.battleIntro.classList.remove('is-playing', 'is-playing--b');
     this.restartAnimation(this.waveBanner, 'is-playing');
     this.announce(sub ? `${title}. ${sub}` : title);
   }
 
-  private announce(message: string): void {
+  announce(message: string): void {
     this.announcer.textContent = message;
   }
 
@@ -885,6 +1098,7 @@ export class Hud {
   }
 
   toast(message: string, tone: 'info' | 'warning' | 'success' = 'info'): void {
+    if (this.bannerSays(message)) return;
     this.toastEl.textContent = message;
     this.toastEl.classList.toggle('toast--warning', tone === 'warning');
     this.toastEl.classList.toggle('toast--success', tone === 'success');
@@ -893,8 +1107,17 @@ export class Hud {
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove('is-visible'), 2400);
   }
 
+  private bannerSays(message: string): boolean {
+    const showing = performance.now() - this.bannerShownAt < BANNER_MS && this.waveBannerSub.textContent === message;
+    return showing || this.bannerQueue.some((queued) => queued.sub === message);
+  }
+
   livesLost(): void {
     this.restartAnimation(this.livesStat, 'is-hit');
+  }
+
+  lastStand(): void {
+    this.restartAnimation(this.lives, 'is-sallied');
   }
 
   frostFlash(): void {
@@ -1110,7 +1333,7 @@ export class Hud {
   }
 
   private onVowKey(e: KeyboardEvent): void {
-    const step = GRAPHICS_KEY_STEPS[e.key];
+    const step = CHOICE_KEY_STEPS[e.key];
     const current = (e.target as HTMLElement).closest<HTMLElement>('[data-vow]');
     if (step === undefined || !current) return;
     e.preventDefault();
@@ -1190,6 +1413,7 @@ export class Hud {
   }
 
   showTitle(run: RunState | null, records: RunRecords, seeds: TitleSeeds): void {
+    this.clearBanners();
     this.titleSettings.append(this.settings);
     this.title.hidden = false;
     this.app.classList.add('is-title');
@@ -1393,18 +1617,34 @@ export class Hud {
       if (lowered) this.menuGraphics.setAttribute('aria-describedby', this.menuGraphicsNote.id);
       else this.menuGraphics.removeAttribute('aria-describedby');
     }
+    const level = state.ambience ?? 'full';
+    const ambience = `${level}:${state.muted}:${!!state.brightNights}`;
+    if (ambience !== this.shownAmbience) {
+      this.shownAmbience = ambience;
+      for (const choice of this.ambienceChoices) {
+        const checked = choice.dataset.ambience === level;
+        choice.setAttribute('aria-checked', String(checked));
+        choice.tabIndex = checked ? 0 : -1;
+      }
+      const silenced = state.muted && !this.menuAmbience.hidden;
+      this.menuAmbienceNote.hidden = !silenced;
+      this.menuAmbience.classList.toggle('is-inert', silenced);
+      if (silenced) this.menuAmbience.setAttribute('aria-describedby', this.menuAmbienceNote.id);
+      else this.menuAmbience.removeAttribute('aria-describedby');
+      showSetting(this.menuNights, !!state.brightNights);
+    }
   }
 
-  private onGraphicsKey(e: KeyboardEvent): void {
-    const step = GRAPHICS_KEY_STEPS[e.key];
+  private onChoiceKey(e: KeyboardEvent, choices: readonly HTMLButtonElement[], apply: (choice: HTMLButtonElement) => void): void {
+    const step = CHOICE_KEY_STEPS[e.key];
     if (step === undefined) return;
     e.preventDefault();
     e.stopPropagation();
-    const choices = this.graphicsChoices;
-    const from = choices.findIndex((c) => c.getAttribute('aria-checked') === 'true');
+    const focused = choices.indexOf(e.target as HTMLButtonElement);
+    const from = focused >= 0 ? focused : choices.findIndex((c) => c.getAttribute('aria-checked') === 'true');
     const target = choices[(from + step + choices.length) % choices.length];
     target.focus();
-    this.actions.setGraphics(target.dataset.graphics as GraphicsMode);
+    apply(target);
   }
 
   private renderCouncil(game: Game, countdown: number | null): void {
@@ -1436,8 +1676,8 @@ export class Hud {
       : '';
     const previewLabel = game.phase === 'wave' && next ? `<li class="muster__next"><span>Next<span class="muster__up"> up:</span></span></li>` : '';
     this.setHtml('wave-preview', this.wavePreview, previewLabel + preview);
-    this.setHtml('wave-notes', this.waveNotes, this.lessonHtml + (next ? this.renderNewEnemyNotes(game) : ''));
-    this.setHtml('herald', this.herald, renderHerald(game));
+    this.renderNotes(game);
+    this.setHtml('herald', this.herald, renderHerald(game, this.timingSizers));
     this.syncEnemyNote(game);
 
     this.startWave.disabled = !game.canStartWave;
@@ -1678,18 +1918,22 @@ export class Hud {
     }
     if (!tower) {
       this.inspected = null;
+      this.reachNotes = null;
       this.costButtons = [];
       this.rendered.delete('inspector');
       return;
     }
     const refund = game.sellValue(tower);
-    if (!isUnchanged(this.inspected, tower, refund)) {
+    const windy = game.windFrom !== null;
+    if (!isUnchanged(this.inspected, tower, refund, game.night, windy)) {
       if (this.inspected?.tower !== tower) this.rendered.delete('inspector');
-      this.inspected = { tower, stats: tower.stats, buff: tower.buff, tier: tower.tier, branch: tower.branch, mode: tower.targetMode, invested: tower.invested, refund };
+      this.inspected = { tower, stats: tower.stats, buff: tower.buff, tier: tower.tier, branch: tower.branch, mode: tower.targetMode, invested: tower.invested, refund, night: game.night, windy };
       if (this.setHtml('inspector', this.inspector, renderInspector(game, tower))) {
         this.inspectorChangedAt = performance.now();
         this.sellArmedAt = 0;
         this.shownVeteranKills = NaN;
+        this.reachNotes = this.inspector.querySelector<HTMLElement>('.reach-notes');
+        this.shownReach = STALE;
         this.costButtons = [...this.inspector.querySelectorAll<HTMLButtonElement>('[data-cost]')].map((button) => ({
           button,
           cost: Number(button.dataset.cost),
@@ -1698,6 +1942,7 @@ export class Hud {
         }));
       }
     }
+    this.updateReachNotes(game, tower);
     this.updateVeteranKills(game, tower);
     for (const entry of this.costButtons) {
       const shortfall = Math.max(0, entry.cost - game.gold);
@@ -1712,6 +1957,15 @@ export class Hud {
         entry.button.style.setProperty('--afford', String(afford / 100));
       }
     }
+  }
+
+  private updateReachNotes(game: Game, tower: Tower): void {
+    if (!this.reachNotes) return;
+    const lit = game.night && !tower.dark && TOWERS[tower.kind].projectile ? game.litBy(tower.x, tower.z) : null;
+    const key = `${tower.dark}|${lit}|${game.windFrom}`;
+    if (key === this.shownReach) return;
+    this.shownReach = key;
+    this.reachNotes.innerHTML = renderReachNotes(game, tower, lit);
   }
 
   private updateVeteranKills(game: Game, tower: Tower): void {
@@ -1800,7 +2054,7 @@ export class Hud {
   }
 }
 
-function isUnchanged(seen: InspectedTower | null, tower: Tower, refund: number): boolean {
+function isUnchanged(seen: InspectedTower | null, tower: Tower, refund: number, night: boolean, windy: boolean): boolean {
   return (
     !!seen &&
     seen.tower === tower &&
@@ -1810,7 +2064,9 @@ function isUnchanged(seen: InspectedTower | null, tower: Tower, refund: number):
     seen.branch === tower.branch &&
     seen.mode === tower.targetMode &&
     seen.invested === tower.invested &&
-    seen.refund === refund
+    seen.refund === refund &&
+    seen.night === night &&
+    seen.windy === windy
   );
 }
 
@@ -1818,7 +2074,7 @@ function affordFraction(gold: number, cost: number): number {
   return cost ? Math.min(100, Math.floor((gold * 100) / cost)) : 100;
 }
 
-const GRAPHICS_KEY_STEPS: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+const CHOICE_KEY_STEPS: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 function showSetting(button: HTMLElement, on: boolean): void {
   button.setAttribute('aria-pressed', String(on));
@@ -2041,7 +2297,32 @@ function renderTiming(game: Game, wave: WaveGroup[]): string {
     .join('');
 }
 
-function renderHerald(game: Game): string {
+function timingStack(now: string, sizers: readonly string[]): string {
+  return `<div class="herald__timing"><div class="herald__timing-now">${now}</div>${sizers.map((sizer) => `<div class="herald__timing-sizer" aria-hidden="true">${sizer}</div>`).join('')}</div>`;
+}
+
+function dayMarks(game: Game, number: number): string {
+  const day = game.day;
+  if (!day) return '';
+  const part = game.partOf(number);
+  const turns = number === 1 || part !== game.partOf(number - 1);
+  const sky = turns ? `<span class="herald__sky" title="${part === 'night' ? 'Night falls' : DAY_WORDS[part]}">${icon(part)}<span class="visually-hidden">, ${SKY_MARKS[part]}</span></span>` : '';
+  const wind = number === day.turnAt ? `<span class="herald__wind" title="The wind turns">${icon('vane')}<span class="visually-hidden">, the wind turns</span></span>` : '';
+  return sky || wind ? `<span class="herald__day">${sky}${wind}</span>` : '';
+}
+
+function dayNotes(game: Game): string {
+  if (!game.day) return '';
+  const number = game.wavesStarted + 1;
+  const notes: string[] = [];
+  if (game.windTurnsAt === number) notes.push(`<p class="day-note">${icon('vane', 'day-note__icon')}<span>${windNearNote()}</span></p>`);
+  if (number < game.totalWaves && game.partOf(number) !== 'night' && game.partOf(number + 1) === 'night') {
+    notes.push(`<p class="day-note">${icon('night', 'day-note__icon')}<span>${nightNearNote()}</span></p>`);
+  }
+  return notes.join('');
+}
+
+function renderHerald(game: Game, sizers: readonly string[]): string {
   const active = new Set(game.activeWaves);
   const seen = new Set<EnemyKind>();
   const rows = game.waves.map((wave, i) => {
@@ -2057,9 +2338,10 @@ function renderHerald(game: Game): string {
       )
       .join('');
     const status = state === 'active' ? '<span class="visually-hidden">, on the road</span>' : state === 'done' ? '<span class="visually-hidden">, beaten</span>' : '';
-    const timing = state === 'next' ? `<div class="herald__timing">${renderTiming(game, wave)}</div>` : '';
-    return `<li class="herald__wave is-${state}"><span class="herald__number">${number}${status}</span><span class="herald__marks">${marks}</span>${timing}</li>`;
+    const timing = state === 'next' ? timingStack(sizers[i] ?? renderTiming(game, wave), sizers) : '';
+    return `<li class="herald__wave is-${state}"><span class="herald__number">${number}${status}</span><span class="herald__marks">${marks}${dayMarks(game, number)}</span>${timing}</li>`;
   });
+  if (!game.nextWave && rows.length) rows.push(`<li class="herald__wave herald__wave--spacer" aria-hidden="true">${timingStack('', sizers)}</li>`);
   return rows.join('');
 }
 
@@ -2102,7 +2384,8 @@ function renderInspector(game: Game, tower: Tower): string {
     ? ''
     : `<button type="button" class="target-cycle" data-action="target" data-mode="${nextMode}" aria-label="Targets ${TARGET_LABELS[tower.targetMode]}: ${TARGET_HINTS[tower.targetMode].toLowerCase()}. Switch to ${TARGET_LABELS[nextMode]}">Target <strong>${TARGET_LABELS[tower.targetMode]}</strong></button>`;
 
-  const alone = tower.buff.range > 0 ? `<p class="boost">Standing alone: range ${tower.stats.range.toFixed(1)} → ${reachOf(tower).toFixed(1)}.</p>` : '';
+  const base = baseReachOf(tower);
+  const alone = tower.buff.range > 0 ? `<p class="boost">Standing alone: range ${tower.stats.range.toFixed(1)} → ${base.toFixed(1)}.</p>` : '';
   const record = game.stats.towers.get(tower.id);
   const veteran = record?.veteranOf
     ? `<p class="veteran-line">${icon('laurel', 'veteran-line__icon')}<span>Veteran of ${levelName(record.veteranOf)} · <span class="veteran-line__kills">${countKills(record.kills + (record.carriedKills ?? 0))}</span></span></p>`
@@ -2119,9 +2402,24 @@ function renderInspector(game: Game, tower: Tower): string {
     <div class="brief"><p class="brief__stats">${statLine(tower.stats)}</p>${targetCycle}</div>
     ${boostLine(game, tower)}
     ${alone}
+    <div class="reach-notes"></div>
     ${targeting}
     ${upgradeSection}
     ${renderSellButton(game.sellValue(tower), tower.invested)}`;
+}
+
+function renderReachNotes(game: Game, tower: Tower, lit: LightKind | null): string {
+  const spec = TOWERS[tower.kind];
+  const base = baseReachOf(tower);
+  const night = game.night && spec.projectile ? renderNightReach(tower, base, lit) : '';
+  const wind = game.windFrom !== null && spec.projectile === 'arrow' ? `<p class="boost boost--wind">${windReachLine(game.windFrom, reachOf(tower))}</p>` : '';
+  return wind + night;
+}
+
+function renderNightReach(tower: Tower, base: number, lit: LightKind | null): string {
+  const shown = (on: boolean) => (on ? '' : ' aria-hidden="true"');
+  const darkReach = reachOf(tower.dark ? tower : { ...tower, dark: true });
+  return `<div class="reach-night"><p class="boost boost--dark"${shown(tower.dark)}>${darkLine(base, darkReach)}</p><p class="boost boost--lit"${shown(lit !== null)}>${litLine(lit ?? 'castle')}</p></div>`;
 }
 
 function boostLine(game: Game, tower: Tower): string {
@@ -2218,7 +2516,8 @@ function describeChange(from: TowerStats, to: TowerStats): string {
 
 function renderSummary(game: Game): string {
   const records = [...game.stats.towers.values()].filter((r) => r.damage > 0 || !r.sold).sort((a, b) => b.damage - a.damage);
-  const totalDamage = records.reduce((sum, r) => sum + r.damage, 0) + game.stats.abilityDamage;
+  const sally = game.stats.lastStand;
+  const totalDamage = records.reduce((sum, r) => sum + r.damage, 0) + game.stats.abilityDamage + (sally?.damage ?? 0);
   const rows = records.slice(0, 6).map((r, i) => {
     const spec = TOWERS[r.kind];
     const name = r.branch === null ? spec.name : `${spec.branches[r.branch].name} ${roman(r.tier)}`;
@@ -2231,6 +2530,10 @@ function renderSummary(game: Game): string {
     const share = Math.round((game.stats.abilityDamage / totalDamage) * 100);
     rows.push(`<tr><td>Volleys</td><td>${game.stats.abilityDamage.toLocaleString()}</td><td>${game.stats.abilityKills}</td><td><span class="share" style="--share:${share}%;--i:${rows.length}"></span></td></tr>`);
   }
+  if (sally) {
+    const share = totalDamage ? Math.round((sally.damage / totalDamage) * 100) : 0;
+    rows.push(`<tr class="is-sally"><td>The garrison’s sally</td><td>${sally.damage.toLocaleString()}</td><td>${sally.kills}</td><td><span class="share" style="--share:${share}%;--i:${rows.length}"></span></td></tr>`);
+  }
   const towersHidden = Math.max(0, records.length - 6);
 
   const leaks = Array.from({ length: game.wavesStarted }, (_, i) => game.stats.leaksByWave[i] ?? 0);
@@ -2239,6 +2542,8 @@ function renderSummary(game: Game): string {
     .map((lost, i) => `<li title="Wave ${i + 1}: ${countLives(lost)} lost"><span style="--h:${(lost / maxLeak) * 100}%;--i:${i}"></span><small>${i + 1}</small></li>`)
     .join('');
   const totalLeaked = leaks.reduce((a, b) => a + b, 0);
+  const nightLeaks = game.day ? leaks.reduce((sum, lost, i) => sum + (game.partOf(i + 1) === 'night' ? lost : 0), 0) : 0;
+  const report = nightReport(game.stats, nightLeaks);
 
   return `
     <div class="summary__block">
@@ -2250,6 +2555,7 @@ function renderSummary(game: Game): string {
       <div class="summary__block">
         <h3>Lives lost by wave</h3>
         ${totalLeaked ? `<ol class="leaks">${leakBars}</ol>` : '<p class="muted">Nothing got through.</p>'}
+        ${report ? `<p class="summary__night">${icon('night', 'summary__night-icon')}<span>${report}</span></p>` : ''}
       </div>
       <div class="summary__block">
         <h3>Treasury</h3>

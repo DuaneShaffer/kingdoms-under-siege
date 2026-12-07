@@ -8,14 +8,19 @@ import '@fontsource/alegreya-sans/700.css';
 import './styles.css';
 
 import * as THREE from 'three';
-import { Audio } from './audio';
+import { type AmbienceScene, Audio, NO_TOLL, type TollTiming } from './audio';
 import { ABILITY_ORDER } from './data/abilities';
+import { DOWNWIND, NIGHT, TITLE_WIND_FROM } from './data/day';
 import { ENEMIES, PLATE_ARMOR } from './data/enemies';
+import { WALL_SHIELDS } from './data/keep';
 import { LEVELS } from './data/levels';
 import { TOWER_ORDER, TOWERS } from './data/towers';
 import { MARKSMAN_MULTIPLIER } from './data/honours';
-import type { AbilityKind, EnemyKind, HonourKind, TargetMode, TowerKind } from './data/types';
-import { type Arms, armsOf, liveryOf } from './heraldry/arms';
+import type { AbilityKind, EnemyKind, HonourKind, Lighting, TargetMode, TowerKind, TowerStats } from './data/types';
+import { darkHint, darkTouchHint, duskLine, lightsHint, lightSources, litHint, nightRule, skyLine, windTurnSub } from './daySpeech';
+import { type Arms, armsOf, liveryOf, TINCTURE_HEX } from './heraldry/arms';
+import { woundsAt } from './keep';
+import { standBanner, standWarning } from './keepSpeech';
 import {
   buy,
   canBuy,
@@ -25,6 +30,7 @@ import {
   finishBattle,
   isRunOver,
   levelFor,
+  livesGainedAtReward,
   loadoutFor,
   marchOn,
   newRun,
@@ -32,7 +38,6 @@ import {
   OPENING_PICKS,
   reroll,
   rerollCost,
-  RUN_LIVES,
   type RunState,
   swearVow,
   takeFree,
@@ -41,15 +46,23 @@ import {
 import { lastWin, RunStore } from './runStore';
 import { runSummary } from './runSummary';
 import { dailySeed, randomSeed, seedFromQuery } from './seedWords';
+import { AMBIENCE, riverLevel, vanguardOf, windPan } from './soundscape';
 import type { GameEvent } from './sim/entities';
 import { Game, LEVY_CROWNS, MUSTER_CROWNS, PLACEMENT_MESSAGES } from './sim/game';
-import { honoursOf } from './sim/loadout';
+import { honoursOf, round2 } from './sim/loadout';
+import { within } from './sim/math';
+import { distanceToRiver } from './sim/terrain';
 import { VOWS, type VowId } from './vows';
+import { YAW } from './render/cameraAngles';
 import { CameraRig, CLICK_SLOP, isTyping, TOUCH_SLOP } from './render/cameraRig';
+import { REHANG, type ShieldDrop } from './render/castle';
+import { CLOCK, clockOf, DAY_FADE, dayClock, NIGHT_CAP, WIND_LOOK } from './render/daylight';
 import { Effects } from './render/effects';
 import { FlightPath } from './render/flyover';
 import { PlacementGhost } from './render/ghost';
+import { SALLY_PORT, WOUND_SPOTS } from './render/keepLayout';
 import { towerLivery } from './render/models';
+import { NightLights, type NightSync } from './render/nightLights';
 import { buildPrewarm } from './render/prewarm';
 import {
   canonicalTier,
@@ -57,6 +70,7 @@ import {
   dueForFrame,
   frameBudget,
   FrameGovernor,
+  glowBudget,
   type GraphicsMode,
   guessTier,
   lighterTier,
@@ -67,9 +81,11 @@ import {
   VsyncEstimate,
   vsyncsPerFrame,
 } from './render/quality';
+import { easeInOutSine } from './render/easing';
 import { createStage, deviceLimits, isTouchDevice } from './render/stage';
 import { EntityViews, FLY_HEIGHT } from './render/views';
-import { buildWorld, type World } from './render/world';
+import { gustAt, screenBearing } from './render/wind';
+import { buildWorld, setWorldWind, type World } from './render/world';
 import * as C from './render/palette';
 import { createDebugPanel } from './ui/debug';
 import { ABILITY_KEYS, Hud, type HudState, MARK_KEY, MARK_NAME, SPEEDS, UPGRADE_KEYS } from './ui/hud';
@@ -119,8 +135,36 @@ const HIT_STOP_SECONDS = 0.04;
 const HIT_STOP_GAP_SECONDS = 0.5;
 const HEAVY_SHELL = { branch: 0, tier: 2 };
 const LANDING_TOLERANCE = 1e-3;
+const BELLS_AFTER_TOLL = 0.3;
+const DEFEAT_AFTER_TOLL = 0.4;
+const NIGHTFALL_DELAY = 0.9;
+const SALLY_HAPTIC_MS = 40;
+const SALLY_TRAUMA = 0.45;
+const SHORT_FADE_TIER = 1;
+const WOUND_SMOKE_SECONDS = [0, 1.4, 0.45, 0.32];
+const NIGHT_LESSON_KEY = 'kus.lesson.night';
+const NIGHTS_STORAGE_KEY = 'kus-nights';
+const NOTE_PLACEMENT_MS = 250;
+const NOTE_ROUTE_DISTANCES = [0, 1.5, 3];
+const TITLE_WIND = DOWNWIND[TITLE_WIND_FROM];
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const WARM_UP_TIMEOUT_MS = 4000;
+const longTasks: number[] = [];
+let firstFrameFrom: string | null = null;
+let programsBeforePrimes = 0;
+
+function perfMark(name: string): void {
+  if (import.meta.env.DEV) performance.mark(name);
+}
+
+function perfMeasure(name: string, from: string): void {
+  if (import.meta.env.DEV) performance.measure(name, from);
+}
+
+function awaitFirstFrame(from: string): void {
+  perfMark(from);
+  firstFrameFrom ??= from;
+}
 
 const sceneHost = document.getElementById('scene')!;
 const floatLayer = document.getElementById('float-layer')!;
@@ -139,8 +183,9 @@ const rig = new CameraRig(stage.camera, stage.renderer.domElement, HALF_WIDTH, H
 const views = new EntityViews(stage.scene, stage.camera, game);
 const effects = new Effects(stage.scene, stage.camera, floatLayer);
 const ghost = new PlacementGhost(stage.scene);
+const nightLights = new NightLights(stage.scene);
 
-type Preferences = 'muted' | 'shake' | 'graphics' | 'graphicsLowered' | 'autoStart';
+type Preferences = 'muted' | 'shake' | 'graphics' | 'graphicsLowered' | 'autoStart' | 'ambience' | 'brightNights';
 const battleDefaults = (): Omit<HudState, Preferences> => ({
   buildKind: null,
   abilityKind: null,
@@ -159,6 +204,8 @@ const state: HudState = {
   graphics: readGraphicsMode(),
   graphicsLowered: false,
   autoStart: localStorage.getItem(AUTO_START_STORAGE_KEY) === 'on',
+  ambience: audio.ambience,
+  brightNights: localStorage.getItem(NIGHTS_STORAGE_KEY) === 'bright',
 };
 rig.shakeEnabled = state.shake;
 const vsync = new VsyncEstimate();
@@ -206,6 +253,27 @@ let sinceHitStop = HIT_STOP_GAP_SECONDS;
 const heavyLandings: { x: number; z: number }[] = [];
 const muzzle = new THREE.Vector3();
 const projected = new THREE.Vector3();
+let pendingRehang: { from: number; to: number; wait: number } | null = null;
+let sallyFrom: { x: number; z: number } | null = null;
+let standWarned = false;
+let nightTaught = localStorage.getItem(NIGHT_LESSON_KEY) !== null;
+let leakToll: TollTiming = NO_TOLL;
+let ringsAlways = false;
+let litPart: Lighting = 'noon';
+let nightClassShown = false;
+let ghostDarkRange: number | null = null;
+const lightSpot = { x: 0, z: 0, reach: NIGHT.lightReach };
+const nightSync: NightSync = { nightness: 0, placing: null, ringsAlways: false, budget: glowBudget(LOW_TIER), time: 0, still: false, camera: stage.camera };
+const ambience: AmbienceScene = { active: false, singing: true, wave: false, daypart: 'noon', gust: 1, wind: { x: 1, z: 0, strength: 1 }, windPan: 0, river: 0, lite: false };
+let ambienceTimer = 0;
+let windAngle = 0;
+let windTarget = 0;
+let windStartAngle = 0;
+let windEase = 1;
+let easedWindFrom: number | null = null;
+let noteSyncAt = 0;
+const notePoints: { x: number; y: number }[] = [];
+const appRoot = document.getElementById('app')!;
 
 function panAt(x: number, z: number): number {
   projected.set(x, 0.5, z).project(stage.camera);
@@ -245,22 +313,44 @@ const hud = new Hud({
   toggleVeteran: () => toggleVeteran(),
   swearVow: (id) => swearVowChoice(id),
   enlistVeteran: (on) => enlistVeteranChoice(on),
+  setAmbience: (level) => {
+    audio.setAmbience(level);
+    state.ambience = level;
+  },
+  toggleBrightNights: () => toggleBrightNights(),
+  readSky: () => hud.toast(skyLine(game)),
 });
 
-function loadBattle(current: RunState, firstVisit = false): void {
-  const level = levelFor(current);
-  game = new Game(level, loadoutFor(current));
+function loadBattle(current: RunState, firstVisit = false, rehangFrom?: number): void {
+  awaitFirstFrame('kus:load');
+  game = new Game(levelFor(current), loadoutFor(current));
+  perfMeasure('kus:game', 'kus:load');
+  hud.hideTitle();
+  hud.hideEnding();
+  hud.hideMenu();
+  perfMark('kus:world-start');
   swapWorld();
   const arms = armsFor(game.loadout.boons);
   world.setArms(arms);
+  world.keep.show(rehangFrom ?? game.lives);
+  pendingRehang = rehangFrom !== undefined && rehangFrom < game.lives ? { from: rehangFrom, to: game.lives, wait: REHANG.minDelay } : null;
+  standWarned = false;
+  sallyFrom = null;
   world.setClearings(game.towers);
-  stage.setLighting(level.lighting);
+  litPart = game.daylight;
+  stage.setDaylight(targetClock(), 0);
+  snapWind(game.wind ? [game.wind.x, game.wind.z] : TITLE_WIND, WIND_LOOK.strength);
+  if (game.wind) hud.setWindBearing(screenBearing(game.wind.x, game.wind.z, YAW));
   views.reset(game);
   effects.clear();
+  nightLights.clear();
+  audio.resetAmbience();
   ghost.setLivery(towerLivery(arms && liveryOf(arms)));
   ghost.hide();
   rig.reset();
   if (firstVisit) rig.flyOver(new FlightPath(game.routes));
+  perfMeasure('kus:world', 'kus:world-start');
+  perfMark('kus:hud-start');
   Object.assign(state, battleDefaults());
   pausedForMenu = false;
   castleShake = 0;
@@ -275,9 +365,7 @@ function loadBattle(current: RunState, firstVisit = false): void {
   hud.setCursorHint(null);
   showTouchHint(null);
   hud.setBattle(game, current);
-  hud.hideEnding();
-  hud.hideMenu();
-  hud.hideTitle();
+  perfMeasure('kus:hud', 'kus:hud-start');
   governor.hold(performance.now());
   coveredSince = null;
   resting = false;
@@ -309,6 +397,7 @@ function armsFor(boons: readonly string[] | undefined): Arms | null {
 }
 
 function beginRun(seed = randomSeed()): void {
+  awaitFirstFrame('kus:begin');
   const next = newRun(seed);
   store.begin(next, run);
   forgetLinkedSeed();
@@ -489,6 +578,7 @@ function restock(): void {
 
 function march(): void {
   if (!rewardScreenReady() || !run) return;
+  const gained = livesGainedAtReward(run);
   const next = marchOn(run);
   if (next === run) {
     audio.play('deny');
@@ -497,7 +587,7 @@ function march(): void {
   }
   run = next;
   store.save(run);
-  loadBattle(run, true);
+  loadBattle(run, true, run.lives - gained);
 }
 
 function countCrowns(n: number): string {
@@ -537,10 +627,15 @@ function prepareTitleScene(saved: RunState | null): void {
     views.reset(game);
   }
   world.setArms(armsFor(saved?.boons) ?? armsFor(lastWin(store.records)?.boons));
+  world.keep.show(saved?.lives ?? WALL_SHIELDS);
+  pendingRehang = null;
   stage.setLighting(level.lighting);
+  snapWind(TITLE_WIND, WIND_LOOK.title);
   world.setClearings(game.towers);
   views.sync(0, 0, null, null);
   effects.clear();
+  nightLights.clear();
+  audio.resetAmbience();
   ghost.hide();
   rig.reset();
   pendingEnding = null;
@@ -1129,7 +1224,7 @@ function onEscape(): void {
 function handleEvent(event: GameEvent): void {
   switch (event.type) {
     case 'waveStarted': {
-      audio.play('horn');
+      callWave(event.wave);
       const final = event.wave === game.totalWaves;
       if (event.early) hud.banner(`Wave ${event.wave} called early`, `+${event.bonus} gold`, 'early');
       else hud.banner(final ? 'Final wave' : `Wave ${event.wave}`, event.wave === 1 ? 'The horde marches' : '', final ? 'final' : 'wave');
@@ -1156,7 +1251,11 @@ function handleEvent(event: GameEvent): void {
       const tarred = event.boost === 'tarred';
       if (event.glanced && event.projectile === 'arrow') noteGlance(event.enemyId, event.x, height, event.z);
       if (event.honour === 'marksman') noteMarksman(event.x, height, event.z);
-      const physical = event.projectile === 'arrow' || event.projectile === 'volley';
+      if (event.projectile === 'sally' && sallyFrom) {
+        effects.charge(sallyFrom.x, sallyFrom.z, event.x, event.z);
+        effects.sparks(event.x, height, event.z, C.OR, 6);
+      }
+      const physical = event.projectile === 'arrow' || event.projectile === 'volley' || event.projectile === 'sally';
       if (physical && (game.findEnemy(event.enemyId)?.spec.armor ?? 0) >= PLATE_ARMOR) {
         effects.sparks(event.x, height, event.z, tarred ? TARRED_SPARKS : 0xfff1c4, 3);
         audio.play('clink', pan);
@@ -1183,7 +1282,7 @@ function handleEvent(event: GameEvent): void {
       break;
     case 'bellsRung':
       if (!event.fresh) break;
-      audio.play('bells');
+      audio.play('bells', 0, leakToll.first + BELLS_AFTER_TOLL);
       effects.shockwave(game.castle.x, game.castle.z, 3, C.OR, 0.6);
       break;
     case 'levied':
@@ -1210,15 +1309,37 @@ function handleEvent(event: GameEvent): void {
       break;
     }
     case 'enemyLeaked':
+      leakToll = NO_TOLL;
       if (!event.livesLost) break;
-      audio.play('leak');
+      leakToll = audio.toll(event.livesLeft, event.livesLost);
       haptic(LEAK_HAPTIC_MS);
       hud.livesLost();
       hud.damageFlash(event.livesLost);
       rig.addTrauma(Math.min(MAX_LEAK_TRAUMA, 0.25 + 0.08 * event.livesLost));
       castleShake = Math.min(1.5, castleShake + 0.6 + 0.2 * event.livesLost);
-      effects.burst(game.castle.x - 1.45, 0.7, game.castle.z, C.STONE, 5 + 3 * event.livesLost, 2);
+      effects.burst(game.castle.x + SALLY_PORT.x, SALLY_PORT.y, game.castle.z + SALLY_PORT.z, C.STONE, 5 + 3 * event.livesLost, 2);
       effects.floatText(game.castle.x, 2.6, game.castle.z, `−${event.livesLost}`, 'loss');
+      for (const drop of world.keep.fall(event.livesLeft)) dropShield(drop);
+      noteWounds(event.livesLeft);
+      break;
+    case 'lastStand':
+      audio.play('sally');
+      haptic(SALLY_HAPTIC_MS);
+      hud.bannerNext('Last Stand', standBanner(event.struck), 'stand');
+      hud.lastStand();
+      effects.shockwave(event.x, event.z, event.radius, C.OR, 0.9, { opacity: 0.9 });
+      rig.addTrauma(SALLY_TRAUMA);
+      world.keep.sally();
+      sallyFrom = { x: game.castle.x + SALLY_PORT.x, z: game.castle.z + SALLY_PORT.z };
+      break;
+    case 'dayTurned':
+      noteDaylight(event.part, event.wave);
+      break;
+    case 'windTurned':
+      audio.play('gust');
+      audio.windTurn();
+      if (game.wind) hud.setWindBearing(screenBearing(game.wind.x, game.wind.z, YAW));
+      hud.bannerNext('The wind turns', windTurnSub(event.from), 'wind');
       break;
     case 'enemyHealed':
       audio.play('heal');
@@ -1265,7 +1386,7 @@ function handleEvent(event: GameEvent): void {
     case 'abilityUsed':
       if (event.ability === 'volley') {
         audio.play('volley');
-        effects.arrowRain(event.x!, event.z!, game.abilitySpec('volley').radius!, game.abilitySpec('volley').delay!);
+        effects.arrowRain(event.x!, event.z!, game.abilitySpec('volley').radius!, game.abilitySpec('volley').delay!, game.night);
       } else {
         audio.play('freeze');
         hud.frostFlash();
@@ -1285,7 +1406,7 @@ function handleEvent(event: GameEvent): void {
       else celebrate();
       break;
     case 'defeat':
-      audio.play('defeat');
+      audio.play('defeat', 0, leakToll.last + DEFEAT_AFTER_TOLL);
       endBattle(false);
       hud.banner(`${game.level.name} has fallen`, '', 'defeat');
       rig.addTrauma(1);
@@ -1293,6 +1414,69 @@ function handleEvent(event: GameEvent): void {
       hud.setFallen(true);
       break;
   }
+}
+
+function callWave(wave: number): void {
+  const groups = game.waves[wave - 1];
+  const lead = vanguardOf(groups);
+  const gate = game.routes[lead.route ?? game.routesUsedBy(groups)[0] ?? 0].pointAt(0);
+  audio.waveCall(lead.enemy, panAt(gate.x, gate.z));
+  audio.hushBirds();
+}
+
+function splinterAt(x: number, z: number): void {
+  audio.play('splinter', panAt(x, z));
+}
+
+function dropShield(drop: ShieldDrop): void {
+  if (!reducedMotion.matches) {
+    effects.shieldFall(drop, splinterAt);
+    return;
+  }
+  effects.burst(drop.x, drop.y, drop.z, drop.field, 4, 0.8);
+  splinterAt(drop.x, drop.z);
+}
+
+function noteWounds(lives: number): void {
+  const opened = world.keep.wound(lives);
+  if (!opened.length) return;
+  audio.play('wound', panAt(game.castle.x, game.castle.z));
+  for (const { kind, x, y, z } of opened) {
+    if (kind === 'cracked') {
+      effects.burst(x, y, z, C.STONE, 10, 1.6);
+      effects.smoke(x, y, z);
+    } else if (kind === 'burning') {
+      effects.burst(x, y, z, 0xff9a3a, 8, 1.4);
+      effects.embers(x, y, z, 6);
+      effects.smoke(x, y, z);
+      effects.smoke(x, y, z);
+    } else {
+      effects.burst(x, y, z, liveryColour() ?? C.GULES, 6, 0.9);
+    }
+  }
+  if (standWarned || !game.lastStandReady || !opened.some((w) => w.kind === 'burning')) return;
+  standWarned = true;
+  hud.toast(standWarning(), 'warning');
+}
+
+function liveryColour(): number | null {
+  const arms = armsFor(game.loadout.boons);
+  const livery = arms && liveryOf(arms);
+  return livery ? TINCTURE_HEX[livery.colour] : null;
+}
+
+function noteDaylight(part: Lighting, wave: number): void {
+  if (part === 'dusk' && game.day) {
+    hud.toast(duskLine(game.day.parts, wave));
+    return;
+  }
+  if (part !== 'night') return;
+  audio.play('nightfall', 0, NIGHTFALL_DELAY);
+  hud.bannerNext('Night falls', nightRule(), 'night');
+  if (nightTaught) return;
+  nightTaught = true;
+  localStorage.setItem(NIGHT_LESSON_KEY, 'seen');
+  hud.toast(lightSources());
 }
 
 function celebrate(): void {
@@ -1381,6 +1565,7 @@ function coverage(paces: number | null): string {
 
 function updateGhost(): void {
   if (!state.marking) views.setMarkAim(null);
+  views.setLightPreview(null);
   if (touchPreview && touchPreview.kind !== (state.abilityKind ?? state.buildKind)) touchPreview = null;
   const aim = usingTouch ? touchPreview : hover;
   showTouchHint(usingTouch && !game.over ? touchHintText() : null);
@@ -1396,6 +1581,7 @@ function updateGhost(): void {
   if (!state.buildKind || !aim) {
     ghost.hide();
     surveyedPaces = null;
+    ghostDarkRange = null;
     hud.setCursorHint(null);
     canvas.style.cursor = hoverTowerId !== null ? 'pointer' : '';
     updateMarking();
@@ -1407,13 +1593,40 @@ function updateGhost(): void {
   const spec = TOWERS[state.buildKind];
   const stats = (veteran && game.veteranStats()) || game.statsFor(state.buildKind, spec.stats);
   const range = game.rangeAt(state.buildKind, p.x, p.z, stats);
+  const fullRange = unlitRange(state.buildKind, p.x, p.z, stats, range);
+  ghostDarkRange = range < fullRange ? range : null;
+  if (game.night && spec.stats.aura) previewLight(p.x, p.z);
   const survey = spec.projectile ? { routes: game.routes, roadWidth: game.level.roadWidth } : null;
-  surveyedPaces = ghost.show(state.buildKind, p.x, p.z, problem === null, range, survey);
+  surveyedPaces = ghost.show(state.buildKind, p.x, p.z, problem === null, range, survey, game.driftAt(state.buildKind, range), fullRange);
   const price = veteran ? 'Free · Veteran' : `${game.costOf(state.buildKind)}g`;
-  const alone = range > stats.range ? `alone, +${Math.round(game.rules.loneRange * 100)}% reach` : '';
+  const alone = fullRange > stats.range ? `alone, +${Math.round(game.rules.loneRange * 100)}% reach` : '';
   if (usingTouch) hud.setCursorHint(null);
-  else hud.setCursorHint(problem ? PLACEMENT_MESSAGES[problem] : [price, alone, coverage(surveyedPaces)].filter(Boolean).join(' · '), pointer?.x ?? 0, pointer?.y ?? 0, problem !== null);
+  else hud.setCursorHint(problem ? PLACEMENT_MESSAGES[problem] : [price, alone, coverage(surveyedPaces), nightHint(state.buildKind, p.x, p.z, range)].filter(Boolean).join(' · '), pointer?.x ?? 0, pointer?.y ?? 0, problem !== null);
   canvas.style.cursor = problem === null ? 'pointer' : 'not-allowed';
+}
+
+function previewLight(x: number, z: number): void {
+  lightSpot.x = x;
+  lightSpot.z = z;
+  views.setLightPreview(lightSpot);
+}
+
+function unlitRange(kind: TowerKind, x: number, z: number, stats: TowerStats, range: number): number {
+  if (!game.night || !TOWERS[kind].projectile || game.litBy(x, z, true) !== null) return range;
+  const alone = round2(stats.range * (1 + game.rules.loneRange));
+  return round2(alone * (1 - NIGHT.rangeLoss)) === range ? alone : stats.range;
+}
+
+function nightHint(kind: TowerKind, x: number, z: number, range: number): string {
+  if (!game.night) return '';
+  const spec = TOWERS[kind];
+  if (spec.stats.aura) {
+    const lit = game.towers.filter((t) => t.dark && within(t, { x, z }, NIGHT.lightReach)).length;
+    return lit ? lightsHint(lit) : '';
+  }
+  if (!spec.projectile) return '';
+  const light = game.litBy(x, z, true);
+  return light ? litHint(light) : darkHint(range);
 }
 
 function touchHintText(): string | null {
@@ -1424,6 +1637,7 @@ function touchHintText(): string | null {
   if (!touchPreview) return veteran ? 'Tap the field twice to place your Veteran' : 'Tap the field to place it';
   const problem = game.placementProblem(state.buildKind, touchPreview.x, touchPreview.z, veteran);
   if (problem) return PLACEMENT_MESSAGES[problem];
+  if (ghostDarkRange !== null && !veteran) return darkTouchHint(ghostDarkRange);
   const covers = coverage(surveyedPaces);
   const again = veteran ? 'Tap again to place your Veteran' : 'Tap again to build';
   return covers ? `${covers[0].toUpperCase()}${covers.slice(1)}. ${again}.` : `${again} here`;
@@ -1451,18 +1665,19 @@ function updateCastle(dt: number): void {
     castle.rotation.z = 0.06 * eased;
     castle.position.y = -0.25 * eased;
   }
-  const damage = 1 - game.lives / RUN_LIVES;
-  if (damage < 0.3) return;
+  const wounds = woundsAt(game.lives);
+  if (wounds === 0) return;
   smokeTimer -= dt;
   if (smokeTimer > 0) return;
-  smokeTimer = 0.6 / damage;
-  const spots = [
-    [-0.8, 1.8, -0.8],
-    [0.6, 2.3, 0.2],
-    [0.8, 1.8, 0.9],
-  ];
-  const spot = spots[Math.floor(Math.random() * Math.min(spots.length, 1 + Math.floor(damage * 3)))];
-  effects.smoke(game.castle.x + spot[0], spot[1], game.castle.z + spot[2]);
+  smokeTimer = WOUND_SMOKE_SECONDS[wounds];
+  if (wounds === 1) {
+    const [x, y, z] = WOUND_SPOTS.cracked[0];
+    effects.smoke(game.castle.x + x, y, game.castle.z + z);
+    return;
+  }
+  const [x, y, z] = WOUND_SPOTS.burning[Math.floor(Math.random() * WOUND_SPOTS.burning.length)];
+  effects.smoke(game.castle.x + x, y + 0.15, game.castle.z + z);
+  effects.embers(game.castle.x + x, y + 0.15, game.castle.z + z, 2);
 }
 
 function updateAutoStart(dt: number): void {
@@ -1497,8 +1712,13 @@ function frame(now: number): void {
   frameCount++;
   if (hud.titleOpen) drawTitle(dt);
   else drawBattle(dt);
+  syncNotePlacement(now);
   feedGovernor(interval, lastWorkMs, k, now);
   lastWorkMs = performance.now() - workStart;
+  if (firstFrameFrom !== null) {
+    perfMeasure('kus:first-frame', firstFrameFrom);
+    firstFrameFrom = null;
+  }
 }
 
 function restBehindOverlay(now: number): boolean {
@@ -1527,8 +1747,143 @@ function drawTitle(dt: number): void {
   world.update(elapsed, dt);
   rig.drift(dt);
   stage.followView(rig.zoomDistance);
+  stage.tickDaylight(dt);
+  world.setDaylight(stage.daylight);
+  showNight(false);
   hud.syncSettings(state);
+  updateAmbience(dt, true);
   stage.render();
+}
+
+function targetClock(): number {
+  const cap = state.brightNights ? NIGHT_CAP.bright : usingTouch ? NIGHT_CAP.touch : CLOCK.night;
+  const day = game.day;
+  const clock = day && game.daylight === game.partOf(game.dayWave) ? dayClock(day.parts, game.dayWave) : clockOf(game.daylight);
+  return Math.min(clock, cap);
+}
+
+function fadeSeconds(): number {
+  const turned = game.daylight !== litPart;
+  litPart = game.daylight;
+  if (reducedMotion.matches) return DAY_FADE.still;
+  const seconds = turned ? DAY_FADE.part : DAY_FADE.drift;
+  return governor.tier <= SHORT_FADE_TIER ? seconds / 2 : seconds;
+}
+
+function updateDay(dt: number): void {
+  stage.setDaylight(targetClock(), fadeSeconds());
+  stage.tickDaylight(dt);
+  world.setDaylight(stage.daylight);
+  easeWind(dt);
+  views.setNight(stage.daylight.nightness);
+  showNight(game.night);
+}
+
+function showNight(night: boolean): void {
+  if (night === nightClassShown) return;
+  nightClassShown = night;
+  appRoot.classList.toggle('is-night', night);
+}
+
+function snapWind([x, z]: readonly [number, number], strength: number): void {
+  windAngle = windTarget = Math.atan2(z, x);
+  windEase = 1;
+  easedWindFrom = game.windFrom;
+  applyWind(strength);
+}
+
+function applyWind(strength: number): void {
+  const x = Math.cos(windAngle);
+  const z = Math.sin(windAngle);
+  setWorldWind(x, z, strength, reducedMotion.matches ? 0 : WIND_LOOK.gust);
+  effects.setWind(x, z);
+}
+
+function easeWind(dt: number): void {
+  if (game.wind && game.windFrom !== easedWindFrom) {
+    easedWindFrom = game.windFrom;
+    windStartAngle = windAngle;
+    windTarget = windAngle + wrapAngle(Math.atan2(game.wind.z, game.wind.x) - windAngle);
+    windEase = 0;
+  }
+  if (windEase >= 1) return;
+  windEase = reducedMotion.matches ? 1 : Math.min(1, windEase + dt / WIND_LOOK.ease);
+  windAngle = windStartAngle + (windTarget - windStartAngle) * easeInOutSine(windEase);
+  applyWind(WIND_LOOK.strength);
+}
+
+function wrapAngle(angle: number): number {
+  return THREE.MathUtils.euclideanModulo(angle + Math.PI, 2 * Math.PI) - Math.PI;
+}
+
+function placingKind(): NightSync['placing'] {
+  if (!state.buildKind) return null;
+  const spec = TOWERS[state.buildKind];
+  return spec.stats.aura ? 'banner' : spec.projectile ? 'shooter' : null;
+}
+
+function syncNightLights(): void {
+  nightSync.nightness = stage.daylight.nightness;
+  nightSync.placing = placingKind();
+  nightSync.ringsAlways = ringsAlways;
+  nightSync.budget = glowBudget(governor.tier);
+  nightSync.time = elapsed;
+  nightSync.still = reducedMotion.matches;
+  nightLights.sync(game, nightSync);
+}
+
+function updateRehang(dt: number): void {
+  if (!pendingRehang || (pendingRehang.wait -= dt) > 0 || rig.flying) return;
+  const hung = world.keep.rehang(pendingRehang.from, Math.min(pendingRehang.to, game.lives), reducedMotion.matches);
+  const pan = panAt(game.castle.x, game.castle.z);
+  for (let i = 0; i < hung; i++) audio.play('rehang', pan, i * REHANG.stagger);
+  pendingRehang = null;
+}
+
+function updateAmbience(dt: number, title: boolean): void {
+  if ((ambienceTimer -= dt) > 0) return;
+  ambienceTimer = AMBIENCE.tickSeconds;
+  ambience.active = !warming;
+  ambience.singing = title || game.phase === 'planning' || game.phase === 'won';
+  ambience.wave = !title && game.phase === 'wave';
+  ambience.daypart = title ? game.level.lighting : game.daylight;
+  ambience.gust = gustAt(elapsed);
+  ambience.wind.x = Math.cos(windAngle);
+  ambience.wind.z = Math.sin(windAngle);
+  ambience.windPan = windPan(ambience.wind, Math.cos(YAW), -Math.sin(YAW));
+  ambience.river = riverAt(rig.focus);
+  ambience.lite = governor.tier === LOW_TIER;
+  audio.updateAmbience(ambience);
+}
+
+function riverAt(p: { x: number; z: number }): number {
+  if (!game.rivers.length) return 0;
+  let nearest = Infinity;
+  for (const river of game.rivers) nearest = Math.min(nearest, distanceToRiver(river, p));
+  return riverLevel(nearest);
+}
+
+function syncNotePlacement(now: number): void {
+  if (now < noteSyncAt || !hud.enemyNoteShown || !document.documentElement.classList.contains('compact') || rig.flying) return;
+  noteSyncAt = now + NOTE_PLACEMENT_MS;
+  const view = canvas.getBoundingClientRect();
+  let n = 0;
+  for (const route of game.routes) {
+    for (const along of NOTE_ROUTE_DISTANCES) {
+      const p = route.pointAt(along);
+      projected.set(p.x, 0.5, p.z).project(stage.camera);
+      const point = (notePoints[n++] ??= { x: 0, y: 0 });
+      point.x = view.left + ((projected.x + 1) / 2) * view.width;
+      point.y = view.top + ((1 - projected.y) / 2) * view.height;
+    }
+  }
+  notePoints.length = n;
+  hud.placeEnemyNote(notePoints);
+}
+
+function toggleBrightNights(): void {
+  state.brightNights = !state.brightNights;
+  localStorage.setItem(NIGHTS_STORAGE_KEY, state.brightNights ? 'bright' : 'full');
 }
 
 function drawBattle(dt: number): void {
@@ -1544,6 +1899,7 @@ function drawBattle(dt: number): void {
 
   rig.update(dt);
   stage.followView(rig.zoomDistance);
+  updateDay(dt);
   updateHover();
   views.sync(game.phase === 'lost' ? 0 : simDt, dt, state.selectedTowerId, hoverTowerId);
   effects.update(game.over ? worldDt : simDt, dt);
@@ -1551,8 +1907,11 @@ function drawBattle(dt: number): void {
   updatePendingEnding(dt);
   updateAutoStart(dt);
   updateGhost();
+  syncNightLights();
+  updateRehang(dt);
   hud.update(game, state);
   revealSelectedTower();
+  updateAmbience(dt, false);
   stage.render();
 }
 
@@ -1588,7 +1947,21 @@ async function warmUp(): Promise<void> {
   await Promise.race([compiled, new Promise((resolve) => setTimeout(resolve, WARM_UP_TIMEOUT_MS))]);
   // compileAsync skips the shadow pass; its depth programs only compile in a real render.
   stage.render();
+  programsBeforePrimes = programCount();
+  // Each offstage world draws once so its buffers upload behind the veil rather than on its first battle.
+  for (const w of offstage) {
+    world.group.visible = false;
+    stage.scene.add(w.group);
+    stage.render();
+    w.group.removeFromParent();
+    world.group.visible = true;
+  }
+  stage.render();
   await new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+function programCount(): number {
+  return stage.renderer.info.programs?.length ?? 0;
 }
 
 function reveal(): void {
@@ -1596,6 +1969,9 @@ function reveal(): void {
   document.documentElement.classList.remove('is-warming');
   showTitle();
   requestAnimationFrame(frame);
+  if (import.meta.env.DEV && programCount() !== programsBeforePrimes) {
+    console.warn(`Warm-up primes changed the shader program count from ${programsBeforePrimes} to ${programCount()}.`);
+  }
 }
 
 warmUp().then(reveal, reveal);
@@ -1626,13 +2002,24 @@ if (import.meta.env.DEV) {
     },
     setSpeed: (speed) => (state.speed = speed),
     stage: () => stage,
+    audio: () => audio,
+    setRingsAlways: (on) => (ringsAlways = on),
   });
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) longTasks.push(entry.duration);
+  }).observe({ type: 'longtask', buffered: true });
   Object.assign(window, {
     kus: {
       get game() {
         return game;
       },
       stage,
+      get world() {
+        return world;
+      },
+      longTasks,
+      programsBeforePrimes: () => programsBeforePrimes,
+      audio,
       rig,
       state,
       get quality() {

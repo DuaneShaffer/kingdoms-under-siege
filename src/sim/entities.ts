@@ -3,6 +3,7 @@ import type {
   EnemyKind,
   EnemySpec,
   HonourKind,
+  Lighting,
   ProjectileKind,
   Slow,
   TargetMode,
@@ -56,6 +57,7 @@ export interface Tower {
   aimHeading: number;
   invested: number;
   veteran?: boolean;
+  dark: boolean;
 }
 
 export interface Projectile {
@@ -105,7 +107,17 @@ export interface TowerRecord {
   carriedKills?: number;
 }
 
-export type DamageVia = ProjectileKind | 'volley';
+export type DamageVia = ProjectileKind | 'volley' | 'sally';
+
+export type LightKind = 'castle' | 'gate' | 'banner' | 'shell' | 'volley';
+
+export interface Light {
+  kind: LightKind;
+  x: number;
+  z: number;
+  reach: number;
+  timeLeft: number; // Infinity for fixed lights
+}
 
 export interface ArmorTally {
   raw: number;
@@ -127,18 +139,20 @@ export interface GameStats {
   boonGains: Partial<Record<string, number>>;
   honours: Record<HonourKind, number>;
   peakTowers: number;
+  lastStand: { wave: number; struck: number; damage: number; kills: number } | null;
+  night: { towerSeconds: number; darkSeconds: number };
 }
 
 export type MarkClearReason = 'killed' | 'leaked' | 'replaced';
 
-export type DamageSource = { tower: number } | { ability: AbilityKind };
+export type DamageSource = { tower: number } | { ability: AbilityKind } | { sally: true };
 
 export type GameEvent =
   | { type: 'waveStarted'; wave: number; early: boolean; bonus: number }
   | { type: 'waveCleared'; wave: number; bonus: number }
   | { type: 'enemyHit'; enemyId: number; x: number; z: number; amount: number; flying: boolean; projectile: DamageVia; glanced: boolean; boost?: 'tarred' | 'shatter'; honour?: HonourKind }
   | { type: 'enemyKilled'; enemyId: number; kind: EnemyKind; x: number; z: number; flying: boolean; reward: number; gleaned?: boolean }
-  | { type: 'enemyLeaked'; livesLost: number; kind: EnemyKind }
+  | { type: 'enemyLeaked'; livesLost: number; kind: EnemyKind; livesLeft: number }
   | { type: 'enemyHealed'; x: number; z: number; radius: number }
   | { type: 'shotFired'; towerId: number; projectile: ProjectileKind }
   | { type: 'impact'; projectile: ProjectileKind; x: number; z: number; radius: number }
@@ -158,5 +172,8 @@ export type GameEvent =
   | { type: 'levied'; gold: number; leviesLeft: number }
   | { type: 'reservesMustered'; abilities: AbilityKind[] }
   | { type: 'veteranPlaced'; towerId: number; x: number; z: number }
+  | { type: 'lastStand'; x: number; z: number; radius: number; struck: number }
+  | { type: 'dayTurned'; part: Lighting; wave: number }
+  | { type: 'windTurned'; from: number; wave: number }
   | { type: 'victory' }
   | { type: 'defeat' };

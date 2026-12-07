@@ -1,5 +1,8 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TowerKind } from '../data/types';
+import { NO_DRIFT } from '../sim/game';
+import type { Vec2 } from '../sim/math';
 import type { Route } from '../sim/route';
 import { createTowerModel, disposeMaterials, type TowerLivery } from './models';
 import * as C from './palette';
@@ -11,6 +14,8 @@ const TICK_LENGTH = 0.35;
 const SURVEY_STEP = 0.1;
 const SURVEY_LIFT = 0.06;
 const SHARED_ROAD_DISTANCE = 0.3;
+const DASHES = 24;
+export const DASHED_OPACITY = 0.35;
 
 export interface Survey {
   routes: readonly Route[];
@@ -27,6 +32,8 @@ export class PlacementGhost {
   private readonly reticle = new THREE.Group();
   private readonly rangeEdge: THREE.Mesh;
   private readonly rangeEdgeMaterial: THREE.MeshBasicMaterial;
+  private readonly fullEdge: THREE.Mesh;
+  private readonly fullEdgeMaterial: THREE.MeshBasicMaterial;
   private readonly ticks: THREE.Mesh[];
   private readonly footprint: THREE.Mesh;
   private readonly footprintMaterial: THREE.MeshBasicMaterial;
@@ -53,6 +60,11 @@ export class PlacementGhost {
       tick.rotation.z = (i * Math.PI) / 2;
       return tick;
     });
+    this.fullEdgeMaterial = new THREE.MeshBasicMaterial({ color: C.VALID, transparent: true, opacity: DASHED_OPACITY, depthWrite: false });
+    this.fullEdge = new THREE.Mesh(dashedRing(0.975, 1), this.fullEdgeMaterial);
+    this.fullEdge.rotation.x = -Math.PI / 2;
+    this.fullEdge.position.y = 0.04;
+    this.fullEdge.visible = false;
     this.footprintMaterial = new THREE.MeshBasicMaterial({ color: C.VALID, transparent: true, opacity: 0.55, depthWrite: false });
     this.footprint = new THREE.Mesh(new THREE.CircleGeometry(0.48, 32), this.footprintMaterial);
     for (const m of [this.rangeFill, this.footprint]) m.rotation.x = -Math.PI / 2;
@@ -61,31 +73,53 @@ export class PlacementGhost {
     this.rangeFill.position.y = 0.035;
     this.reticle.position.y = 0.04;
     this.footprint.position.y = 0.045;
-    this.root.add(this.rangeFill, this.reticle, this.footprint);
+    this.root.add(this.rangeFill, this.reticle, this.fullEdge, this.footprint);
     this.root.visible = false;
     scene.add(this.root);
   }
 
-  show(kind: TowerKind, x: number, z: number, valid: boolean, range: number, survey: Survey | null = null): number | null {
-    this.showModel(kind, x, z, valid, range);
+  show(
+    kind: TowerKind,
+    x: number,
+    z: number,
+    valid: boolean,
+    range: number,
+    survey: Survey | null = null,
+    drift: Vec2 = NO_DRIFT,
+    fullRange = range,
+  ): number | null {
+    this.showModel(kind, x, z, valid, range, drift, fullRange);
     if (!survey) {
       this.surveyMesh.visible = false;
       return null;
     }
-    this.survey(survey, x, z, range);
+    this.survey(survey, x + drift.x, z + drift.z, range);
     return this.surveyed;
   }
 
-  private showModel(kind: TowerKind, x: number, z: number, valid: boolean, range: number): void {
+  private showModel(kind: TowerKind, x: number, z: number, valid: boolean, range: number, drift: Vec2, fullRange: number): void {
     if (kind !== this.kind) this.setKind(kind);
     this.setStyle('plain', range);
     this.root.visible = true;
     this.root.position.set(x, 0, z);
+    this.offsetArea(drift.x, drift.z);
     const color = valid ? C.VALID : C.INVALID;
     this.rangeFillMaterial.color.setHex(color);
     this.rangeEdgeMaterial.color.setHex(color);
+    this.fullEdgeMaterial.color.setHex(color);
     this.footprintMaterial.color.setHex(color);
     for (const m of this.modelMaterials) m.opacity = valid ? 0.75 : 0.4;
+    this.fullEdge.visible = range < fullRange;
+    if (!this.fullEdge.visible) return;
+    const grow = fullRange / range;
+    this.fullEdge.scale.setScalar(fullRange);
+    this.fullEdge.position.x = drift.x * grow;
+    this.fullEdge.position.z = drift.z * grow;
+  }
+
+  private offsetArea(x: number, z: number): void {
+    this.rangeFill.position.x = this.reticle.position.x = x;
+    this.rangeFill.position.z = this.reticle.position.z = z;
   }
 
   showArea(x: number, z: number, radius: number, color: number, style: AreaStyle = 'plain'): void {
@@ -93,8 +127,10 @@ export class PlacementGhost {
     this.surveyMesh.visible = false;
     if (this.model) this.model.visible = false;
     this.footprint.visible = false;
+    this.fullEdge.visible = false;
     this.root.visible = true;
     this.root.position.set(x, 0, z);
+    this.offsetArea(0, 0);
     this.setStyle(style, radius);
     this.rangeFillMaterial.color.setHex(color);
     this.rangeEdgeMaterial.color.setHex(color);
@@ -185,4 +221,12 @@ export class PlacementGhost {
     this.footprint.visible = true;
     this.root.add(model);
   }
+}
+
+export function dashedRing(inner: number, outer: number): THREE.BufferGeometry {
+  const step = (Math.PI * 2) / DASHES;
+  const arcs = Array.from({ length: DASHES }, (_, k) => new THREE.RingGeometry(inner, outer, 6, 1, k * step, step * 0.55));
+  const merged = mergeGeometries(arcs);
+  for (const arc of arcs) arc.dispose();
+  return merged;
 }

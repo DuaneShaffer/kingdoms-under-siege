@@ -9,7 +9,18 @@ function arrow(cx: number, top: number, length: number): string {
   return `M${cx - 1.2} ${top}h2.4v${length - 5}h2.4l-3.6 5-3.6-5h2.4z`;
 }
 
+const ray = (deg: number, cy: number, path: string) => `<path transform="rotate(${deg} 12 ${cy})" d="${path}"/>`;
+
+const MORNING_RAY = 'M11 10.4h2l-.45-3.3h-1.1z';
+const NOON_LONG = 'M10.4 6.2 12 .9l1.6 5.3z';
+const NOON_SHORT = 'M10.9 6.4 12 3l1.1 3.4z';
+
 const GLYPHS = {
+  morning: `<path d="M1.5 18h21v2.1h-21zM6.3 18a5.7 5.7 0 0 1 11.4 0z"/>${[-52, 0, 52].map((deg) => ray(deg, 18, MORNING_RAY)).join('')}`,
+  noon: `<circle cx="12" cy="12" r="4.3"/>${[0, 90, 180, 270].map((deg) => ray(deg, 12, NOON_LONG)).join('')}${[45, 135, 225, 315].map((deg) => ray(deg, 12, NOON_SHORT)).join('')}`,
+  dusk: '<path d="M1.5 14.4h21v2h-21zM5.9 14.4a6.3 6.3 0 0 1 12.2 0zM4.6 18.4h14.8v1.8H4.6zM8.2 21.8h7.6v1.6H8.2z"/>',
+  night: '<path d="M8.92 5.15A8.5 8.5 0 1 0 18.85 15.08 7.2 7.2 0 0 1 8.92 5.15z"/><path d="M19.3 1l.88 2.39 2.54.1-1.99 1.57.69 2.45-2.12-1.41-2.12 1.41.69-2.45-1.99-1.57 2.54-.1z"/>',
+  vane: '<path d="M12 .8 17.6 9 13.2 7.4h-2.4L6.4 9zM10.8 7h2.4v14.6h-2.4zM11.4 14.2v5l-4.6 4v-4.8zM12.6 14.2l4.6 4.2v4.8l-4.6-4z"/>',
   watchtower:
     '<path fill-rule="evenodd" d="M5 2h3v2.5h2.5V2h3v2.5H16V2h3v6.5l-2 2V22H7V10.5l-2-2zM11 11.5h2v5h-2zM10 22v-2.5a2 2 0 0 1 4 0V22z"/>',
   bombard:

@@ -1,16 +1,17 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Lighting } from '../data/types';
-import { type Arms, liveryOf, TINCTURE_HEX } from '../heraldry/arms';
-import { blazonOf } from '../heraldry/blazon';
+import { WALL_SHIELDS } from '../data/keep';
+import type { Arms } from '../heraldry/arms';
 import { seededRandom, type Vec2 } from '../sim/math';
-import type { Game } from '../sim/game';
+import { GATE_AT, type Game } from '../sim/game';
 import { distanceToRiver, type Obstacle, type River } from '../sim/terrain';
 import type { Route } from '../sim/route';
-import { bannerOfArmsTexture } from './armsTexture';
+import { brazierIron, buildCastle, flameTongues, flicker, isPlainGules, type KeepView } from './castle';
+import { type Daylight, NIGHT_CAP, nightnessAt, WIND_LOOK } from './daylight';
 import * as C from './palette';
 import { createPathIndex, type PathIndex } from './pathIndex';
 import { isTouchDevice } from './stage';
+import { WIND_VERTEX, windState } from './wind';
 
 const GROUND_SIZE = 90;
 const GROUND_SEGMENTS = 120;
@@ -40,24 +41,44 @@ export const roadClearance = (roadWidth: number): number => roadWidth / 2 + 0.05
 export const PATH_CLEARANCES = { hillFade: HILL_FADE_END, forest: FOREST_CLEARANCE, bank: BANK_CLEARANCE } as const;
 export const PATH_QUERY_CAP = 4;
 
-const WINDOW_GLOW: Record<Lighting, number> = { noon: 0, morning: 0.35, dusk: 1.8 };
-const CHIMNEY_TOP = new THREE.Vector3(0.3, 2.55, -0.25);
-const PUFF_INTERVAL = 0.6;
-const PUFF_LIFE = 3.5;
-const MERLON_SPACING = 0.32;
-
-const ambient = { uTime: { value: 0 } };
+const ambient = { uTime: { value: 0 }, uWind: { value: new THREE.Vector4(1, 0, WIND_LOOK.title, 1) } };
 
 export interface World {
   readonly levelId: string;
   group: THREE.Group;
   castle: THREE.Group;
+  readonly keep: KeepView;
   update(elapsed: number, dt: number): void;
   setClearings(points: readonly { x: number; z: number }[]): void;
   setCastleHit(amount: number): void;
   setArms(arms: Arms | null): void;
+  setDaylight(daylight: Readonly<Daylight>): void;
   reset(): void;
 }
+
+export function setWorldWind(x: number, z: number, strength: number, gust: number): void {
+  ambient.uWind.value.set(x, z, strength, gust);
+  Object.assign(windState, { x, z, strength, gust });
+}
+
+export function brazierPoints(route: Route, roadWidth: number): { x: number; y: number; z: number }[] {
+  const start = route.pointAt(GATE_AT);
+  const heading = route.headingAt(GATE_AT);
+  const cos = Math.cos(heading);
+  const sin = Math.sin(heading);
+  return brazierSpots(roadWidth).map(([x, y, z]) => ({ x: start.x + x * cos + z * sin, y: y + FLAME_MIDDLE, z: start.z - x * sin + z * cos }));
+}
+
+const BRAZIER_OFFSET = 0.45;
+const BRAZIER_TOP = 0.53;
+const FLAME_MIDDLE = 0.12;
+
+function brazierSpots(roadWidth: number): [number, number, number][] {
+  const span = gateSpan(roadWidth);
+  return [-1, 1].map((side) => [side * span, BRAZIER_TOP, BRAZIER_OFFSET]);
+}
+
+const gateSpan = (roadWidth: number): number => roadWidth / 2 + 0.35;
 
 export function buildWorld(game: Game): World {
   const heightAt = createHeightField(game);
@@ -70,25 +91,33 @@ export function buildWorld(game: Game): World {
   for (const gate of gates) group.add(gate.group);
   for (const river of riversOf(game)) group.add(buildRiver(river, heightAt, groundColorAt));
   const vergeColorAt = withRiverBanks(riversOf(game), groundColorAt);
-  game.routes.forEach((route, i) => group.add(buildRoad(route, game.level.roadWidth, heightAt, vergeColorAt, i)));
+  const roads = game.routes.map((route, i) => buildRoad(route, game.level.roadWidth, heightAt, vergeColorAt, i));
+  for (const road of roads) group.add(road.group);
+  const moonlitRoad = moonlightOn(roads.map((road) => road.surface));
   for (const route of game.routes) for (const river of game.rivers) for (const crossing of crossings(route, river)) group.add(buildBridge(crossing, game.level.roadWidth, river.width));
   const home = { x: castle.group.position.x, z: castle.group.position.z };
   return {
     levelId: game.level.id,
     group,
     castle: castle.group,
-    update(elapsed) {
+    keep: castle.keep,
+    update(elapsed, dt) {
       ambient.uTime.value = elapsed;
-      castle.animate(elapsed);
+      castle.animate(elapsed, dt);
       for (const gate of gates) gate.animate(elapsed);
     },
     setClearings: meadow.setClearings,
     setCastleHit: castle.setHit,
     setArms: castle.setArms,
+    setDaylight(daylight) {
+      castle.setWindowGlow(daylight.windowGlow);
+      moonlitRoad(daylight.nightness);
+    },
     reset() {
       castle.group.position.set(home.x, 0, home.z);
       castle.group.rotation.set(0, 0, 0);
       castle.setHit(0);
+      castle.keep.show(WALL_SHIELDS);
       meadow.setClearings([]);
     },
   };
@@ -102,7 +131,7 @@ export function disposeWorld(world: World): void {
       const materials = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of materials) {
         const map = (m as THREE.MeshStandardMaterial).map;
-        if (map && map !== plainGules) map.dispose();
+        if (map && !isPlainGules(map)) map.dispose();
         m.dispose();
       }
     }
@@ -116,26 +145,13 @@ type Jitter = (x: number, z: number) => number;
 
 const noJitter: Jitter = () => 0;
 
-const WIND_VERTEX = /* glsl */ `
-vec4 mvPosition = vec4(transformed, 1.0);
-#ifdef USE_INSTANCING
-  vec3 root = instanceMatrix[3].xyz;
-  mvPosition = instanceMatrix * mvPosition;
-  float bend = max(0.0, uLift + transformed.y) * uSway * (0.6 + 0.4 * sin(uTime * 0.35 + root.x * 0.08));
-  float ph = uTime * 1.8 + root.x * 0.45 + root.z * 0.31;
-  mvPosition.x += sin(ph) * bend;
-  mvPosition.z += cos(ph * 0.8) * bend * 0.5;
-#endif
-mvPosition = modelViewMatrix * mvPosition;
-gl_Position = projectionMatrix * mvPosition;
-`;
-
 function applyWind(material: THREE.Material, lift: number, sway: number): void {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = ambient.uTime;
+    shader.uniforms.uWind = ambient.uWind;
     shader.uniforms.uLift = { value: lift };
     shader.uniforms.uSway = { value: sway };
-    shader.vertexShader = `uniform float uTime;\nuniform float uLift;\nuniform float uSway;\n${shader.vertexShader}`.replace(
+    shader.vertexShader = `uniform float uTime;\nuniform vec4 uWind;\nuniform float uLift;\nuniform float uSway;\n${shader.vertexShader}`.replace(
       '#include <project_vertex>',
       WIND_VERTEX,
     );
@@ -282,7 +298,16 @@ const ROAD_PROFILE: readonly [offset: number, shade: number][] = [
   [0.55, 0.95],
 ];
 
-function buildRoad(route: Route, width: number, heightAt: HeightField, vergeColorAt: ColorAt, layer: number): THREE.Group {
+const ROAD_MOONLIGHT = 0.2;
+const ROAD_MOONLIT_BY = nightnessAt(NIGHT_CAP.bright);
+
+function buildRoad(
+  route: Route,
+  width: number,
+  heightAt: HeightField,
+  vergeColorAt: ColorAt,
+  layer: number,
+): { group: THREE.Group; surface: THREE.MeshStandardMaterial } {
   const group = new THREE.Group();
   const points = densify(route.points, 0.35);
   const w = width / 2;
@@ -295,8 +320,19 @@ function buildRoad(route: Route, width: number, heightAt: HeightField, vergeColo
   const surface = ROAD_PROFILE.map(([offset, shade]) => ({ offset: (offset * w) / 0.55, shade, color: C.ROAD }));
   const roadJitter: Jitter = (x, z) => noise(x * 3.1, z * 3.1) * 0.04 + noise(x * 0.35, z * 0.35) * 0.05;
   group.add(ribbon(points, verge, 0.004 + layer * 0.001, heightAt, (x, z) => noise(x * 1.7, z * 1.7) * 0.05));
-  group.add(ribbon(points, surface, 0.012 + layer * 0.003, heightAt, roadJitter));
-  return group;
+  const road = ribbon(points, surface, 0.012 + layer * 0.003, heightAt, roadJitter);
+  group.add(road);
+  return { group, surface: road.material as THREE.MeshStandardMaterial };
+}
+
+function moonlightOn(surfaces: readonly THREE.MeshStandardMaterial[]): (nightness: number) => void {
+  let shown = 0;
+  return (nightness) => {
+    if (nightness === shown) return;
+    shown = nightness;
+    const moonlight = ROAD_MOONLIGHT * Math.min(1, nightness / ROAD_MOONLIT_BY);
+    for (const surface of surfaces) surface.color.setScalar(1 + moonlight);
+  };
 }
 
 interface Stop {
@@ -742,12 +778,12 @@ interface Animated {
 }
 
 function buildGate(route: Route, roadWidth: number): Animated {
-  const start = route.pointAt(0.6);
-  const heading = route.headingAt(0.6);
+  const start = route.pointAt(GATE_AT);
+  const heading = route.headingAt(GATE_AT);
   const group = new THREE.Group();
   const stone = new THREE.MeshStandardMaterial({ color: C.STONE_DARK, roughness: 0.9, flatShading: true });
   const timber = new THREE.MeshStandardMaterial({ color: C.TIMBER_DARK, roughness: 0.9 });
-  const span = roadWidth / 2 + 0.35;
+  const span = gateSpan(roadWidth);
   for (const side of [-1, 1]) {
     const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.7, 0.45), stone);
     pillar.position.set(side * span, 0.85, 0);
@@ -760,22 +796,24 @@ function buildGate(route: Route, roadWidth: number): Animated {
   lintel.position.y = 1.62;
   const banners = [-1, 1].map((side) => buildGateBanner(side * span));
   group.add(lintel, buildSkull(), ...banners);
-  const flames = buildBraziers(group, span);
+  const flames = buildBraziers(group, roadWidth);
   group.traverse((o) => (o.castShadow = true));
   for (const flame of flames) flame.castShadow = false;
   group.position.set(start.x, 0, start.z);
   group.rotation.y = heading;
+  const normalX = Math.sin(heading);
+  const normalZ = Math.cos(heading);
   return {
     group,
     animate(t) {
-      banners.forEach((banner, i) => (banner.rotation.x = Math.sin(t * 1.3 + i * 1.7) * 0.06));
-      flames.forEach((flame, i) => {
-        const girth = 1 - 0.08 * Math.sin(t * 11 + i);
-        flame.scale.set(girth, 1 + 0.18 * Math.sin(t * 13 + i) + 0.1 * Math.sin(t * 7.3 + 2 * i), girth);
-      });
+      const lean = -(windState.x * normalX + windState.z * normalZ) * windState.strength * BANNER_LEAN;
+      banners.forEach((banner, i) => (banner.rotation.x = lean + Math.sin(t * 1.3 + i * 1.7) * 0.06));
+      flames.forEach((flame, i) => flicker(flame, t, i, 1));
     },
   };
 }
+
+const BANNER_LEAN = 0.3;
 
 function buildSkull(): THREE.Group {
   const skull = new THREE.Group();
@@ -809,23 +847,19 @@ function buildGateBanner(x: number): THREE.Mesh {
   return banner;
 }
 
-function buildBraziers(group: THREE.Group, span: number): THREE.Mesh[] {
-  const iron = new THREE.MeshStandardMaterial({ color: C.IRON, roughness: 0.6, metalness: 0.4, flatShading: true });
-  const tongues = [
-    { geometry: new THREE.ConeGeometry(0.08, 0.26, 5).translate(0, 0.13, 0), material: new THREE.MeshBasicMaterial({ color: 0xff9a3a }) },
-    { geometry: new THREE.ConeGeometry(0.05, 0.18, 5).translate(0, 0.09, 0), material: new THREE.MeshBasicMaterial({ color: 0xffd36b }) },
-  ];
+function buildBraziers(group: THREE.Group, roadWidth: number): THREE.Mesh[] {
+  const iron = brazierIron();
+  const tongues = flameTongues();
   const flames: THREE.Mesh[] = [];
   const ironwork: THREE.BufferGeometry[] = [];
-  for (const side of [-1, 1]) {
-    const x = side * span;
+  for (const [x, y, z] of brazierSpots(roadWidth)) {
     ironwork.push(
-      new THREE.CylinderGeometry(0.03, 0.04, 0.35, 5).translate(x, 0.175, 0.45),
-      new THREE.CylinderGeometry(0.14, 0.09, 0.22, 6).translate(x, 0.46, 0.45),
+      new THREE.CylinderGeometry(0.03, 0.04, 0.35, 5).translate(x, 0.175, z),
+      new THREE.CylinderGeometry(0.14, 0.09, 0.22, 6).translate(x, 0.46, z),
     );
     for (const tongue of tongues) {
       const flame = new THREE.Mesh(tongue.geometry, tongue.material);
-      flame.position.set(x, 0.53, 0.45);
+      flame.position.set(x, y, z);
       flames.push(flame);
       group.add(flame);
     }
@@ -833,239 +867,6 @@ function buildBraziers(group: THREE.Group, span: number): THREE.Mesh[] {
   group.add(new THREE.Mesh(mergeGeometries(ironwork), iron));
   for (const part of ironwork) part.dispose();
   return flames;
-}
-
-interface CastleView extends Animated {
-  setHit(amount: number): void;
-  setArms(arms: Arms | null): void;
-}
-
-let plainGules: THREE.CanvasTexture | null = null;
-
-function plainGulesTexture(): THREE.CanvasTexture {
-  if (!plainGules) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 4;
-    canvas.height = 4;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = `#${C.GULES.toString(16).padStart(6, '0')}`;
-    ctx.fillRect(0, 0, 4, 4);
-    plainGules = new THREE.CanvasTexture(canvas);
-    plainGules.colorSpace = THREE.SRGBColorSpace;
-  }
-  return plainGules;
-}
-
-export function armsFlagMaterial(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color: 0xffffff, map: plainGulesTexture(), roughness: 0.8, side: THREE.DoubleSide });
-}
-
-function buildCastle(game: Game): CastleView {
-  const castle = new THREE.Group();
-  const stone = new THREE.MeshStandardMaterial({ color: C.STONE, roughness: 0.85, flatShading: true });
-  const stoneDark = new THREE.MeshStandardMaterial({ color: C.STONE_DARK, roughness: 0.9, flatShading: true });
-  const roof = new THREE.MeshStandardMaterial({ color: C.SLATE, roughness: 0.7, flatShading: true });
-  const gules = new THREE.MeshStandardMaterial({ color: C.GULES, roughness: 0.8, side: THREE.DoubleSide });
-  const orCloth = new THREE.MeshStandardMaterial({ color: C.OR, roughness: 0.8, side: THREE.DoubleSide });
-  const flagCloth = armsFlagMaterial();
-  const or = new THREE.MeshStandardMaterial({ color: C.OR, roughness: 0.5, metalness: 0.3 });
-
-  const keep = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.8, 1.3), stone);
-  keep.position.y = 0.9;
-  const keepRoof = new THREE.Mesh(new THREE.ConeGeometry(1.05, 0.9, 4), roof);
-  keepRoof.position.y = 2.25;
-  keepRoof.rotation.y = Math.PI / 4;
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.35, 0.16), stoneDark);
-  chimney.position.set(CHIMNEY_TOP.x, 2.35, CHIMNEY_TOP.z);
-  castle.add(keep, keepRoof, chimney);
-
-  const wallHeight = 0.9;
-  const half = 1.25;
-  for (const [x, z, w, d] of [
-    [0, -half, half * 2, 0.25],
-    [0, half, half * 2, 0.25],
-    [half, 0, 0.25, half * 2],
-  ] as const) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, wallHeight, d), stoneDark);
-    wall.position.set(x, wallHeight / 2, z);
-    castle.add(wall);
-  }
-  for (const z of [-half, half]) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(0.25, wallHeight, half - 0.45), stoneDark);
-    wall.position.set(-half, wallHeight / 2, z * 0.62);
-    castle.add(wall);
-  }
-  const gatehouseHeight = 1.15;
-  const gatehouse = new THREE.Mesh(new THREE.BoxGeometry(0.4, gatehouseHeight, 0.95), stone);
-  gatehouse.position.set(-half, gatehouseHeight / 2, 0);
-  const door = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.6, 0.45), new THREE.MeshStandardMaterial({ color: 0x2a1d14 }));
-  door.position.set(-half - 0.2, 0.3, 0);
-  castle.add(gatehouse, door, new THREE.Mesh(buildMerlons(half, wallHeight, gatehouseHeight), stoneDark));
-  addWindows(castle, game.level.lighting);
-
-  for (const [x, z] of [
-    [-half, -half],
-    [half, -half],
-    [-half, half],
-    [half, half],
-  ]) {
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 1.6, 8), stone);
-    tower.position.set(x, 0.8, z);
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.7, 8), roof);
-    cap.position.set(x, 1.95, z);
-    castle.add(tower, cap);
-  }
-  const pennants = [
-    buildPennant(-half, half, gules, or),
-    buildPennant(half, half, orCloth, or),
-  ];
-  castle.add(...pennants);
-
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1, 5), or);
-  pole.position.y = 3.1;
-  const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.36, 10, 2).translate(0.3, 0, 0), flagCloth);
-  flag.position.set(0.02, 3.4, 0);
-  const flagRest = Float32Array.from(flag.geometry.attributes.position.array);
-  castle.add(pole, flag);
-
-  castle.traverse((o) => {
-    o.castShadow = true;
-    o.receiveShadow = true;
-  });
-  const puffs = buildChimneySmoke();
-  castle.add(...puffs);
-  castle.position.set(game.castle.x, 0, game.castle.z);
-
-  const hitMaterials = [stone, stoneDark, roof];
-  let shownBlazon = '';
-  return {
-    group: castle,
-    animate(t) {
-      waveFlag(flag, flagRest, t);
-      pennants.forEach((pennant, i) => (pennant.rotation.y = Math.sin(t * 2.3 + i) * 0.25));
-      driftSmoke(puffs, t);
-    },
-    setHit(amount) {
-      for (const m of hitMaterials) m.emissive.setHex(C.GULES).multiplyScalar(0.35 * Math.min(1, amount));
-    },
-    setArms(arms) {
-      const blazon = arms ? blazonOf(arms) : '';
-      if (blazon === shownBlazon) return;
-      shownBlazon = blazon;
-      const livery = arms && liveryOf(arms);
-      gules.color.setHex(arms?.chief ? TINCTURE_HEX[arms.chief.tincture] : C.GULES);
-      orCloth.color.setHex(livery ? TINCTURE_HEX[livery.metal] : C.OR);
-      const previous = flagCloth.map;
-      flagCloth.map = livery ? bannerOfArmsTexture(arms) : plainGulesTexture();
-      if (previous && previous !== plainGules) previous.dispose();
-    },
-  };
-}
-
-function buildMerlons(half: number, wallHeight: number, gatehouseHeight: number): THREE.BufferGeometry {
-  const boxes: THREE.BufferGeometry[] = [];
-  const corners = [
-    [-half, -half],
-    [half, -half],
-    [-half, half],
-    [half, half],
-  ];
-  const row = (x0: number, z0: number, x1: number, z1: number, top: number, thickness: number) => {
-    const length = Math.hypot(x1 - x0, z1 - z0);
-    const alongX = Math.abs(x1 - x0) > Math.abs(z1 - z0);
-    const count = Math.max(1, Math.round(length / MERLON_SPACING));
-    for (let k = 0; k < count; k++) {
-      const t = 0.5 + ((k - (count - 1) / 2) * MERLON_SPACING) / length;
-      const x = x0 + (x1 - x0) * t;
-      const z = z0 + (z1 - z0) * t;
-      if (corners.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < 0.38)) continue;
-      const box = alongX ? new THREE.BoxGeometry(0.14, 0.16, thickness) : new THREE.BoxGeometry(thickness, 0.16, 0.14);
-      boxes.push(box.translate(x, top + 0.08, z));
-    }
-  };
-  row(-half, -half, half, -half, wallHeight, 0.25);
-  row(-half, half, half, half, wallHeight, 0.25);
-  row(half, -half, half, half, wallHeight, 0.25);
-  for (const side of [-1, 1]) row(-half, side * 0.375, -half, side * 1.175, wallHeight, 0.25);
-  for (const dx of [-0.15, 0.15]) row(-half + dx, -0.475, -half + dx, 0.475, gatehouseHeight, 0.1);
-  const merged = mergeGeometries(boxes);
-  for (const box of boxes) box.dispose();
-  return merged;
-}
-
-const WINDOWS: readonly [x: number, y: number, z: number, facesX: boolean][] = [
-  [-0.25, 1.3, 0.655, false],
-  [0.25, 1.3, 0.655, false],
-  [-0.655, 1.3, -0.25, true],
-  [-0.655, 1.3, 0.25, true],
-  [0.655, 1.3, 0, true],
-  [-1.455, 0.85, 0, true],
-];
-
-function addWindows(castle: THREE.Group, lighting: Lighting): void {
-  const glass = new THREE.MeshStandardMaterial({ color: 0x2a1d14, emissive: 0xffb45a, emissiveIntensity: WINDOW_GLOW[lighting] });
-  const panes = WINDOWS.map(([x, y, z, facesX]) => new THREE.BoxGeometry(facesX ? 0.02 : 0.1, 0.2, facesX ? 0.1 : 0.02).translate(x, y, z));
-  castle.add(new THREE.Mesh(mergeGeometries(panes), glass));
-  for (const pane of panes) pane.dispose();
-}
-
-function buildPennant(x: number, z: number, cloth: THREE.Material, poleMaterial: THREE.Material): THREE.Group {
-  const capApex = 1.95 + 0.35;
-  const mount = new THREE.Group();
-  mount.position.set(x, capApex, z);
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.25, 4), poleMaterial);
-  pole.position.y = 0.1;
-  const pennant = new THREE.Mesh(
-    new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(0, 0.06), new THREE.Vector2(0, -0.06), new THREE.Vector2(0.22, 0)])),
-    cloth,
-  );
-  pennant.position.y = 0.16;
-  mount.add(pole, pennant);
-  return mount;
-}
-
-function waveFlag(flag: THREE.Mesh, rest: Float32Array, t: number): void {
-  const position = flag.geometry.attributes.position as THREE.BufferAttribute;
-  const normal = flag.geometry.attributes.normal as THREE.BufferAttribute;
-  for (let i = 0; i < position.count; i++) {
-    const x = rest[i * 3];
-    const ripple = Math.sin(x * 9 - t * 6) * 0.045 + Math.sin(x * 5 - t * 3.1) * 0.02;
-    const rippleSlope = Math.cos(x * 9 - t * 6) * 0.405 + Math.cos(x * 5 - t * 3.1) * 0.1;
-    position.setZ(i, ripple * (x / 0.6));
-    const slope = (ripple + x * rippleSlope) / 0.6;
-    const length = Math.hypot(slope, 1);
-    normal.setXYZ(i, -slope / length, 0, 1 / length);
-  }
-  position.needsUpdate = true;
-  normal.needsUpdate = true;
-}
-
-type Puff = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-
-function buildChimneySmoke(): Puff[] {
-  const geometry = new THREE.IcosahedronGeometry(0.12, 0);
-  return Array.from(
-    { length: 6 },
-    () =>
-      new THREE.Mesh(
-        geometry,
-        new THREE.MeshStandardMaterial({ color: 0xdedad2, transparent: true, opacity: 0, depthWrite: false, flatShading: true }),
-      ),
-  );
-}
-
-function driftSmoke(puffs: Puff[], t: number): void {
-  const cycle = PUFF_INTERVAL * puffs.length;
-  puffs.forEach((puff, i) => {
-    const age = (t + i * PUFF_INTERVAL) % cycle;
-    const life = age / PUFF_LIFE;
-    puff.visible = life < 1;
-    if (!puff.visible) return;
-    puff.position.set(CHIMNEY_TOP.x + age * 0.1 + Math.sin(age * 1.7 + i) * 0.03, CHIMNEY_TOP.y + age * 0.35, CHIMNEY_TOP.z);
-    puff.scale.setScalar(1 + 1.2 * life);
-    puff.rotation.set(age * 0.4, age * 0.6 + i, 0);
-    puff.material.opacity = 0.35 * Math.min(1, age / 0.3) * (1 - life);
-  });
 }
 
 function noise(x: number, z: number): number {

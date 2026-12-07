@@ -1,8 +1,7 @@
 import * as THREE from 'three';
+import { PITCH, YAW } from './cameraAngles';
 import type { FlightPath } from './flyover';
 
-const YAW = 0.32;
-const PITCH = 0.98;
 const PAN_SPEED = 14;
 export const CLICK_SLOP = 5;
 export const TOUCH_SLOP = 10;
